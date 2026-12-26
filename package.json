@@ -12,19 +12,20 @@
     "./mcp": "./dist/mcp/external-client.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run build"
-  },
-  "peerDependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "better-sqlite3": "^12.0.0 || ^13.0.0"
+    "lint": "oxlint --type-aware --deny-warnings -D typescript/no-deprecated src test",
+    "test": "bun test",
+    "prepack": "bun run build"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.13",
-    "@types/node": "^25.6.0",
-    "better-sqlite3": "^13.0.3",
-    "typescript": "^6.0.2"
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/bun": "^1.5.0",
+    "@types/node": "^26.6.12",
+    "better-sqlite3": "^13.2.0",
+    "oxlint": "^1.99.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=22"
@@ -41,5 +42,9 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/technodotventures/smartware-connectors.git"
+  },
+  "packageManager": "bun@1.5.0",
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.6.0"
   }
 }

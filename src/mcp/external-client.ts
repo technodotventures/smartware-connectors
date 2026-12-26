@@ -1,10 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Client, StreamableHTTPClientTransport, type CallToolResult, type Tool } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 import type { ConnectorEnv } from '../config.js';
 
@@ -45,7 +43,7 @@ export interface ExternalMcpContextResult {
   tool_name: string;
   title: string;
   text: string;
-  structured?: Record<string, unknown>;
+  structured?: unknown;
   is_error?: boolean;
 }
 
@@ -172,8 +170,8 @@ async function withExternalMcpClient<T>(
         command: config.command!,
         args: config.args ?? [],
         cwd: config.cwd,
-        env: { ...getDefaultEnvironment(), ...(config.env ?? {}) },
-        stderr: 'pipe',
+        env: config.env,
+        stderr: 'ignore',
       })
     : new StreamableHTTPClientTransport(new URL(config.url!), {
         requestInit: { headers: config.headers ?? {} },
@@ -216,9 +214,8 @@ export async function callExternalMcpReadOnlyTool(
   }
   return withExternalMcpClient(config, client => client.callTool(
     { name: toolName, arguments: args },
-    undefined,
     { timeout: config.timeout_ms ?? DEFAULT_TIMEOUT_MS },
-  ) as Promise<CallToolResult>);
+  ));
 }
 
 function inferQueryArg(tool: Tool): string | null {
@@ -277,13 +274,12 @@ export async function searchExternalMcpContext(
           {
             name: tool.name,
             arguments: {
-              ...(contextTool.arguments ?? {}),
+              ...contextTool.arguments,
               [queryArg]: query,
             },
           },
-          undefined,
           { timeout: config.timeout_ms ?? DEFAULT_TIMEOUT_MS },
-        ) as Promise<CallToolResult>);
+        ));
         const text = stringifyToolResult(toolResult).slice(0, 4000);
         if (!text.trim()) continue;
         results.push({

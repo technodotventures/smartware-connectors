@@ -5,8 +5,8 @@ import type { ConnectorEnv } from '../config.js';
 import { imageRef, type McpProviderDef } from './registry.js';
 
 export class DockerRuntimeError extends Error {
-  constructor(message: string, readonly cause?: unknown) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
     this.name = 'DockerRuntimeError';
   }
 }

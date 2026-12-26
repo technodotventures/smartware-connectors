@@ -1,5 +1,4 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 import type { ConnectorEnv } from '../config.js';
 import { getFreshAccessToken } from '../connections/oauth-refresh.js';
@@ -18,8 +17,8 @@ export interface McpCallResult {
 }
 
 export class McpClientError extends Error {
-  constructor(message: string, readonly cause?: unknown) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
     this.name = 'McpClientError';
   }
 }

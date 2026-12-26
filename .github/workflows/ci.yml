@@ -20,37 +20,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
+        node-version: [22, 24, 26]
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           package-manager-cache: false
 
-      - name: Install locked dependencies
-        run: npm ci
-
-      - name: Verify native SQLite runtime
-        run: |
-          node --input-type=module -e "const { default: Database } = await import('better-sqlite3'); const db = new Database(':memory:'); db.close()"
-
-      - name: Reject production vulnerabilities
-        run: npm audit --omit=dev --audit-level=low
-
-      - name: Type-check connectors
-        run: npm run typecheck
-
-      - name: Build connectors
-        run: npm run build
-
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun audit --production --audit-level=low
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun test
+      - run: bun run build
+      - name: Verify Node package imports and native SQLite
+        run: node test/consumer.mjs
       - name: Verify published package surface
-        if: matrix.node-version == 24
+        if: matrix.node-version == 26
         run: |
-          package_tarball="$(npm pack --silent)"
-          tar -tf "$package_tarball" | grep -Fx 'package/dist/index.js'
-          tar -tf "$package_tarball" | grep -Fx 'package/dist/index.d.ts'
+          bun pm pack --ignore-scripts --filename "$RUNNER_TEMP/connectors.tgz"
+          tar -tf "$RUNNER_TEMP/connectors.tgz" > "$RUNNER_TEMP/files"
+          for entry in index connections/index mcp-clients/index mcp/external-client; do
+            grep -Fx "package/dist/$entry.js" "$RUNNER_TEMP/files"
+            grep -Fx "package/dist/$entry.d.ts" "$RUNNER_TEMP/files"
+          done

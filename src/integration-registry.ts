@@ -52,7 +52,17 @@ export interface IntegrationDef {
   testBody?: (config: Record<string, string>) => string;
 }
 
-/* ── Default registry: OAuth + local + builtin integrations ── */
+function authHeaders(
+  key: 'access_token' | 'api_key',
+  scheme = 'Bearer ',
+  headers: Record<string, string> = {},
+): NonNullable<IntegrationDef['testHeaders']> {
+  return config => {
+    const token = config[key]?.trim();
+    if (!token) throw new Error(`Missing ${key} for connection test`);
+    return { Authorization: scheme + token, ...headers };
+  };
+}
 
 const INTEGRATIONS: IntegrationDef[] = [
   // ── Builtin ──
@@ -130,7 +140,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client Secret', placeholder: 'GitHub OAuth App Client Secret', secret: true },
     ],
     testUrl: 'https://api.github.com/user',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}`, Accept: 'application/vnd.github+json' }),
+    testHeaders: authHeaders('access_token', 'Bearer ', { Accept: 'application/vnd.github+json' }),
   },
   {
     id: 'slack', name: 'Slack', authType: 'oauth',
@@ -192,7 +202,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'gitlab_url', label: 'GitLab URL (self-hosted)', placeholder: 'https://gitlab.com' },
     ],
     testUrl: 'https://gitlab.com/api/v4/user',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
 
   // ── Beta source families ──
@@ -213,7 +223,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Microsoft Entra client secret', secret: true },
     ],
     testUrl: 'https://graph.microsoft.com/v1.0/me',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'dropbox', name: 'Dropbox', authType: 'oauth', availability: 'ready',
@@ -230,7 +240,7 @@ const INTEGRATIONS: IntegrationDef[] = [
     ],
     testUrl: 'https://api.dropboxapi.com/2/users/get_current_account',
     testMethod: 'POST',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}`, 'content-type': 'application/json' }),
+    testHeaders: authHeaders('access_token', 'Bearer ', { 'content-type': 'application/json' }),
     testBody: () => 'null',
   },
   {
@@ -246,7 +256,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Box OAuth client secret', secret: true },
     ],
     testUrl: 'https://api.box.com/2.0/users/me',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'asana', name: 'Asana', authType: 'api_key', availability: 'ready',
@@ -255,7 +265,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Personal access token', placeholder: 'Asana personal access token', secret: true },
     ],
     testUrl: 'https://app.asana.com/api/1.0/users/me',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'clickup', name: 'ClickUp', authType: 'api_key', availability: 'ready',
@@ -264,7 +274,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Personal API token', placeholder: 'ClickUp personal API token', secret: true },
     ],
     testUrl: 'https://api.clickup.com/api/v2/user',
-    testHeaders: (c) => ({ Authorization: c.api_key }),
+    testHeaders: authHeaders('api_key', ''),
   },
   {
     id: 'monday', name: 'monday.com', authType: 'api_key', availability: 'ready',
@@ -274,7 +284,7 @@ const INTEGRATIONS: IntegrationDef[] = [
     ],
     testUrl: 'https://api.monday.com/v2',
     testMethod: 'POST',
-    testHeaders: (c) => ({ Authorization: c.api_key, 'content-type': 'application/json' }),
+    testHeaders: authHeaders('api_key', '', { 'content-type': 'application/json' }),
     testBody: () => JSON.stringify({ query: 'query { me { id name } }' }),
   },
   {
@@ -284,7 +294,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'API key', placeholder: 'pplx-...', secret: true },
     ],
     testUrl: 'https://api.perplexity.ai/models',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'canva', name: 'Canva', authType: 'oauth', availability: 'ready',
@@ -301,7 +311,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Canva integration client secret', secret: true },
     ],
     testUrl: 'https://api.canva.com/rest/v1/users/me/profile',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'airtable', name: 'Airtable', authType: 'api_key', availability: 'ready',
@@ -310,7 +320,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Personal access token', placeholder: 'pat...', secret: true },
     ],
     testUrl: 'https://api.airtable.com/v0/meta/whoami',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'miro', name: 'Miro', authType: 'oauth', availability: 'ready',
@@ -325,7 +335,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Miro app client secret', secret: true },
     ],
     testUrl: 'https://api.miro.com/v2/boards?limit=1',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'atlassian', name: 'Atlassian', authType: 'oauth', availability: 'ready',
@@ -343,7 +353,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Atlassian OAuth client secret', secret: true },
     ],
     testUrl: 'https://api.atlassian.com/oauth/token/accessible-resources',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'hubspot', name: 'HubSpot', authType: 'api_key', availability: 'ready',
@@ -352,7 +362,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Private app access token', placeholder: 'pat-...', secret: true },
     ],
     testUrl: 'https://api.hubapi.com/crm/v3/objects/contacts?limit=1&archived=false',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'salesforce', name: 'Salesforce', authType: 'oauth', availability: 'ready',
@@ -367,7 +377,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Consumer secret', placeholder: 'Salesforce connected app consumer secret', secret: true },
     ],
     testUrl: (c) => c.instance_url ? `${c.instance_url.replace(/\/$/, '')}/services/oauth2/userinfo` : undefined,
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'attio', name: 'Attio', authType: 'api_key', availability: 'ready',
@@ -376,7 +386,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Access token', placeholder: 'Attio access token', secret: true },
     ],
     testUrl: 'https://api.attio.com/v2/self',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'clay', name: 'Clay', authType: 'api_key', availability: 'ready',
