@@ -41,6 +41,17 @@ jobs:
       - run: bun run build
       - name: Verify Node package imports and native SQLite
         run: node test/consumer.mjs
+      - name: Exercise a real Docker container and MCP session
+        if: matrix.node-version == 26
+        run: |
+          fixture="$(mktemp -d)"
+          bun build test/mcp-server.ts --target=bun --outfile "$fixture/server.js"
+          docker build --tag smartware-mcp-test -f - "$fixture" <<'DOCKERFILE'
+          FROM oven/bun:1.5.0
+          COPY server.js /server.js
+          CMD ["bun", "/server.js", "http"]
+          DOCKERFILE
+          bun test/docker-live.ts
       - name: Verify published package surface
         if: matrix.node-version == 26
         run: |

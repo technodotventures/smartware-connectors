@@ -42,4 +42,11 @@ export function localMcp() {
   };
 }
 
-if (import.meta.main) serveStdio(server);
+if (import.meta.main) {
+  if (process.argv[2] === 'http') {
+    const handler = createMcpHandler(server);
+    Bun.serve({ hostname: '0.0.0.0', port: 5000, fetch: req => handler.fetch(req) });
+  } else {
+    serveStdio(server);
+  }
+}
