@@ -152,3 +152,51 @@ test('server edits snapshot the submitted destination and reject conflicting sto
   await expect(deleteExternalMcpServer(env, 'local')).rejects.toThrow('Duplicate MCP server id');
   expect(await Bun.file(file).text()).toBe(invalid);
 });
+
+test('disabling a server during discovery prevents sending tool arguments', async () => {
+  using env = environment();
+  await using mcp = localMcp(async request => {
+    if (request.headers.get('mcp-method') === 'tools/list') {
+      await upsertExternalMcpServer(env, { id: 'local', enabled: false });
+    }
+  });
+  await upsertExternalMcpServer(env, { ...http, url: mcp.url });
+  await expect(callExternalMcpReadOnlyTool(env, 'local', 'search_files', { q: 'private' })).rejects.toThrow('disabled');
+  expect(mcp.requests.some(req => req.headers.get('mcp-method') === 'tools/call')).toBe(false);
+});
+
+test('a context search skips servers removed while waiting for an earlier response', async () => {
+  using env = environment();
+  await using first = localMcp(async request => {
+    if (request.headers.get('mcp-method') === 'tools/call') await deleteExternalMcpServer(env, 'second');
+  });
+  await using second = localMcp();
+  await upsertExternalMcpServer(env, { ...http, url: first.url });
+  await upsertExternalMcpServer(env, { ...http, url: second.url, id: 'second', name: 'Second' });
+  expect(await searchExternalMcpContext(env, 'private')).toHaveLength(1);
+  expect(second.requests).toHaveLength(0);
+});
+
+test('HTTP redirects cannot forward configured headers or call arguments', async () => {
+  using env = environment();
+  await using target = localMcp();
+  using redirect = Bun.serve({
+    hostname: '127.0.0.1', port: 0, fetch: () => Response.redirect(target.url, 307),
+  });
+  await upsertExternalMcpServer(env, { ...http, url: redirect.url.href, headers: { 'x-key': 'private' } });
+  await expect(callExternalMcpReadOnlyTool(env, 'local', 'search_files', { q: 'private' })).rejects.toThrow();
+  expect(target.requests).toHaveLength(0);
+});
+
+test('a stalled call times out without suppressing the next context source', async () => {
+  using env = environment();
+  await using slow = localMcp(async request => {
+    if (request.headers.get('mcp-method') === 'tools/call') await Bun.sleep(600);
+  });
+  await using fast = localMcp();
+  await upsertExternalMcpServer(env, { ...http, url: slow.url, timeout_ms: 150 });
+  await upsertExternalMcpServer(env, { ...http, id: 'fast', name: 'Next', url: fast.url });
+  const result = await searchExternalMcpContext(env, 'term', { limit: 1 });
+  expect(slow.requests.some(req => req.headers.get('mcp-method') === 'tools/call')).toBe(true);
+  expect(result.map(r => r.server_id)).toEqual(['fast']);
+});

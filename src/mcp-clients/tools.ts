@@ -1,10 +1,10 @@
-import type { Client, CallToolResult } from '@modelcontextprotocol/client';
+import type { CallToolResult } from '@modelcontextprotocol/client';
 
 import type { ConnectorEnv } from '../config.js';
 import { getFreshAccessToken } from '../connections/oauth-refresh.js';
-import { httpTransport, withMcpClient } from '../mcp/client.js';
+import { httpTransport, type ToolOperation, withMcpTools } from '../mcp/client.js';
 import { ensureContainerRunning } from './docker-runtime.js';
-import { listMcpProviders } from './registry.js';
+import { getMcpProvider, listMcpProviders } from './registry.js';
 
 export interface McpToolSummary {
   name: string;
@@ -39,10 +39,10 @@ export class McpToolExecutionError extends Error {
   }
 }
 
-async function withClient<T>(
+async function withTools<T>(
   env: ConnectorEnv,
   providerId: string,
-  fn: (client: Client) => Promise<T>,
+  fn: ToolOperation<T>,
 ): Promise<T> {
   env = { ...env };
   if (!env.mcpClientEnabled) {
@@ -57,20 +57,20 @@ async function withClient<T>(
 
   const url = await ensureContainerRunning(env, provider, index);
   const accessToken = await getFreshAccessToken(env, provider.id);
+  if (getMcpProvider(providerId) !== provider) throw new McpClientError('MCP provider changed during startup');
   const authDataB64 = Buffer.from(JSON.stringify({ access_token: accessToken })).toString('base64');
 
-  return withMcpClient(httpTransport(url, { 'x-auth-data': authDataB64 }), 30_000, fn);
+  return withMcpTools(httpTransport(url, { 'x-auth-data': authDataB64 }), async () => {
+    if (await getFreshAccessToken(env, providerId) !== accessToken || getMcpProvider(providerId) !== provider) {
+      throw new McpClientError('MCP credentials or provider changed during discovery');
+    }
+  }, fn);
 }
 
 export async function listMcpTools(env: ConnectorEnv, providerId: string): Promise<McpToolSummary[]> {
-  return withClient(env, providerId, async client => {
-    const resp = await client.listTools();
-    return resp.tools.map(t => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema,
-    }));
-  });
+  return withTools(env, providerId, tools => tools.map(({ name, description, inputSchema }) => ({
+    name, description, inputSchema,
+  })));
 }
 
 export async function callMcpTool(
@@ -79,10 +79,10 @@ export async function callMcpTool(
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<McpCallResult> {
-  return withClient(env, providerId, async client => {
-    const { tools } = await client.listTools();
+  args = structuredClone(args);
+  return withTools(env, providerId, async (tools, call) => {
     if (!tools.some(tool => tool.name === toolName)) throw new McpToolNotFoundError(providerId, toolName);
-    const result = await client.callTool({ name: toolName, arguments: args });
+    const result = await call({ name: toolName, arguments: args });
     if (result.isError) {
       const text = result.content.find(block => block.type === 'text')?.text;
       throw new McpToolExecutionError(providerId, toolName, text ?? 'unknown error');

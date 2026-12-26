@@ -21,13 +21,14 @@ function server() {
   return mcp;
 }
 
-export function localMcp() {
+export function localMcp(beforeRequest?: (request: Request) => Promise<void>) {
   const handler = createMcpHandler(server);
   const requests: Request[] = [];
   const http = Bun.serve({
     hostname: '127.0.0.1', port: 0,
-    fetch(request) {
+    async fetch(request) {
       requests.push(request);
+      await beforeRequest?.(request);
       return handler.fetch(request);
     },
   });

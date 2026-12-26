@@ -1,7 +1,8 @@
 import type { CallToolResult, Client, Tool } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { isDeepStrictEqual } from 'node:util';
 import type { ConnectorEnv } from '../config.js';
-import { httpTransport, withMcpClient } from './client.js';
+import { httpTransport, withMcpTools } from './client.js';
 import {
   DEFAULT_TIMEOUT_MS,
   type ExternalMcpContextTool,
@@ -34,35 +35,36 @@ function allowed(config: ExternalMcpServerConfig, tool: Tool): boolean {
   return tool.annotations?.readOnlyHint === true;
 }
 
-async function requireServer(env: ConnectorEnv, id: string) {
+async function requireServer(env: ConnectorEnv, id: string, expected?: ExternalMcpServerConfig) {
   const config = await getExternalMcpServer(env, id);
   if (!config) throw new Error('MCP server not found');
   if (!config.enabled) throw new Error('MCP server is disabled');
+  if (expected && !isDeepStrictEqual(config, expected)) throw new Error('MCP server configuration changed');
   return config;
 }
 
 async function withTools<T>(
-  config: ExternalMcpServerConfig,
-  run: (tools: Tool[], call: Client['callTool']) => Promise<T> | T,
+  env: ConnectorEnv,
+  id: string,
+  run: (config: ExternalMcpServerConfig, tools: Tool[], call: Client['callTool']) => Promise<T> | T,
+  expected?: ExternalMcpServerConfig,
 ): Promise<T> {
+  env = { ...env };
+  const config = await requireServer(env, id, expected);
   const timeout = config.timeout_ms ?? DEFAULT_TIMEOUT_MS;
   const transport = config.transport === 'stdio'
     ? new StdioClientTransport({
         command: config.command!, args: config.args, cwd: config.cwd, env: config.env, stderr: 'ignore',
       })
     : httpTransport(config.url!, config.headers);
-  return withMcpClient(transport, timeout, async client => {
-    const { tools } = await client.listTools(undefined, { timeout });
-    return run(tools, params => client.callTool(params, { timeout }));
-  });
+  return withMcpTools(transport, () => requireServer(env, id, config), (tools, call) => run(config, tools, call), timeout);
 }
 
 export async function listExternalMcpTools(env: ConnectorEnv, serverId: string): Promise<{
   server: PublicExternalMcpServerConfig;
   tools: Array<Tool & { read_only_allowed: boolean }>;
 }> {
-  const config = await requireServer(env, serverId);
-  return withTools(config, tools => ({
+  return withTools(env, serverId, (config, tools) => ({
     server: publicServer(config),
     tools: tools.map(tool => ({ ...tool, read_only_allowed: allowed(config, tool) })),
   }));
@@ -74,8 +76,8 @@ export async function callExternalMcpReadOnlyTool(
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<CallToolResult> {
-  const config = await requireServer(env, serverId);
-  return withTools(config, (tools, call) => {
+  args = structuredClone(args);
+  return withTools(env, serverId, (config, tools, call) => {
     const tool = tools.find(candidate => candidate.name === toolName);
     if (!tool) throw new Error('MCP tool not found');
     if (!allowed(config, tool)) throw new Error('MCP tool is not allowed for read-only access');
@@ -120,11 +122,12 @@ export async function searchExternalMcpContext(
   const limit = Math.trunc(options.limit ?? 4);
   if (!Number.isFinite(limit) || limit < 1 || !query.trim()) return results;
 
-  for (const config of await readServers(env)) {
+  env = { ...env };
+  for (const server of await readServers(env)) {
     if (results.length >= limit) break;
-    if (!config.enabled) continue;
+    if (!server.enabled) continue;
     try {
-      await withTools(config, async (tools, call) => {
+      await withTools(env, server.id, async (config, tools, call) => {
         const readable = tools.filter(tool => allowed(config, tool));
         for (const selected of contextTools(config, readable)) {
           if (results.length >= limit) break;
@@ -146,7 +149,7 @@ export async function searchExternalMcpContext(
             is_error: result.isError,
           });
         }
-      });
+      }, server);
     } catch {
       // A failed server must not prevent searching the remaining sources.
       continue;

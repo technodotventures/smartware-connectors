@@ -1,4 +1,4 @@
-import { Client, StreamableHTTPClientTransport, type Transport } from '@modelcontextprotocol/client';
+import { Client, StreamableHTTPClientTransport, type Tool, type Transport } from '@modelcontextprotocol/client';
 
 import metadata from '../../package.json' with { type: 'json' };
 
@@ -14,18 +14,26 @@ export function httpTransport(url: string, headers?: Record<string, string>) {
   });
 }
 
-export async function withMcpClient<T>(
+export type ToolOperation<T> = (tools: Tool[], call: Client['callTool']) => Promise<T> | T;
+
+export async function withMcpTools<T>(
   transport: Transport,
-  timeout: number,
-  run: (client: Client) => Promise<T>,
+  beforeCall: () => Promise<unknown>,
+  run: ToolOperation<T>,
+  timeout?: number,
 ): Promise<T> {
+  const connectTimeout = timeout ?? 30_000;
   const client = new Client(
     { name: 'smartware-connectors', version: metadata.version },
-    { versionNegotiation: { mode: 'auto', probe: { timeoutMs: timeout } } },
+    { versionNegotiation: { mode: 'auto', probe: { timeoutMs: connectTimeout } } },
   );
   try {
-    await client.connect(transport, { timeout });
-    return await run(client);
+    await client.connect(transport, { timeout: connectTimeout });
+    const { tools } = await client.listTools(undefined, { timeout });
+    return await run(tools, async params => {
+      await beforeCall();
+      return client.callTool(params, { timeout });
+    });
   } finally {
     if (transport instanceof StreamableHTTPClientTransport && transport.sessionId) {
       // Failure to end the remote session must not turn a completed tool call into a retry.

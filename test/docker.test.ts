@@ -160,3 +160,21 @@ test('disconnect while the container starts prevents sending a stale access toke
     await shutdownMcpClients(env);
   }
 });
+
+test('replacing a managed account during discovery cancels the call before it sends arguments', async () => {
+  using env = environment();
+  await using mcp = localMcp(async request => {
+    if (request.headers.get('mcp-method') === 'tools/list') {
+      await writeIntegrationConfig(env, provider.id, { access_token: 'replacement' });
+    }
+  });
+  env.mcpPortBase = mcp.port;
+  await installDockerCli(env.mcpDockerCommand, images);
+  await writeIntegrationConfig(env, provider.id, { access_token: 'original' });
+  try {
+    await expect(callMcpTool(env, provider.id, 'search_files', { q: 'private' })).rejects.toThrow('changed');
+    expect(mcp.requests.some(req => req.headers.get('mcp-method') === 'tools/call')).toBe(false);
+  } finally {
+    await shutdownMcpClients(env);
+  }
+});
