@@ -25,7 +25,6 @@ export class McpClientError extends Error {
   }
 }
 
-/** Caller asked for a tool the server doesn't expose. Maps to HTTP 404. */
 export class McpToolNotFoundError extends Error {
   constructor(readonly providerId: string, readonly toolName: string) {
     super(`Tool "${toolName}" is not exposed by the ${providerId} MCP server.`);
@@ -33,7 +32,6 @@ export class McpToolNotFoundError extends Error {
   }
 }
 
-/** Server reported isError=true (typically arg-validation or provider API failure). Maps to HTTP 422. */
 export class McpToolExecutionError extends Error {
   constructor(readonly providerId: string, readonly toolName: string, message: string) {
     super(`Tool ${providerId}/${toolName} reported an error: ${message}`);

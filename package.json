@@ -1,7 +1,7 @@
 {
   "name": "@technodotventures/smartware-connectors",
   "version": "0.1.0",
-  "description": "Connector infrastructure for Smartware-powered apps: MCP client pool, Docker runtime, OAuth token management, connection grants, and audit logging.",
+  "description": "Connector infrastructure for Smartware-powered apps: MCP clients, Docker runtime, OAuth token management, connection grants, and audit logging.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -12,7 +12,7 @@
     "./mcp": "./dist/mcp/external-client.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware --deny-warnings src test",
     "test": "bun test",
