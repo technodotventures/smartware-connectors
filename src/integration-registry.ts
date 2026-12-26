@@ -1,11 +1,3 @@
-/**
- * Integration registry — metadata for all known service integrations.
- *
- * Each entry defines the auth flow (OAuth, API key, local, builtin),
- * the OAuth endpoints/scopes, configuration fields, and availability.
- * Apps can extend the registry at runtime via `registerIntegration()`.
- */
-
 export type AuthType = 'oauth' | 'api_key' | 'local' | 'builtin';
 export type IntegrationAvailability = 'ready' | 'config_only' | 'coming_soon';
 
@@ -38,9 +30,7 @@ export interface IntegrationDef {
   testingNote?: string;
   /** User-facing products grouped behind this integration family. */
   products?: string[];
-  /** Fields required for api_key type */
   fields?: IntegrationField[];
-  /** OAuth endpoints (for oauth type) */
   oauth?: IntegrationOAuth;
   /** Validation URL to test the connection */
   testUrl?: string | ((config: Record<string, string>) => string | undefined);
@@ -64,34 +54,39 @@ function authHeaders(
   };
 }
 
-const INTEGRATIONS: IntegrationDef[] = [
-  // ── Builtin ──
+function googleOAuth(scope: string): IntegrationOAuth {
+  return {
+    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: 'https://oauth2.googleapis.com/token',
+    scopes: [`https://www.googleapis.com/auth/${scope}`],
+    extraParams: { access_type: 'offline', prompt: 'consent' },
+  };
+}
+
+const googleFields = [
+  { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
+  { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
+];
+
+const defaults: IntegrationDef[] = [
   {
     id: 'coffee', name: 'Coffee', authType: 'builtin', availability: 'ready',
     testingNote: 'Ready for Coffee pairing, meeting sync, brief generation, and capture.',
   },
 
-  // ── Local ──
   {
     id: 'local-folders', name: 'Import documents', authType: 'local', availability: 'ready',
-    testingNote: 'Ready for files, local folders, Obsidian vaults, and extracted Notion exports. Other archive importers are labelled individually in Pod.',
+    testingNote: 'Ready for files, local folders, Obsidian vaults, and extracted Notion exports.',
     products: ['Files', 'Obsidian', 'Notion', 'Evernote', 'Apple Notes', 'ChatGPT', 'Claude'],
   },
 
-  // ── OAuth services ──
   {
     id: 'google-drive', name: 'Google Drive', authType: 'oauth',
     availability: 'ready',
     testingNote: 'Ready for picker-based folder selection and folder-scoped import.',
-    oauth: {
-      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
-      tokenUrl: 'https://oauth2.googleapis.com/token',
-      scopes: ['https://www.googleapis.com/auth/drive.file'],
-      extraParams: { access_type: 'offline', prompt: 'consent' },
-    },
+    oauth: googleOAuth('drive.file'),
     fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
+      ...googleFields,
       { key: 'picker_api_key', label: 'Picker API Key', placeholder: 'Google Cloud API Key (Picker)' },
       { key: 'picker_app_id', label: 'Picker App ID', placeholder: 'GCP project number' },
     ],
@@ -100,31 +95,15 @@ const INTEGRATIONS: IntegrationDef[] = [
     id: 'google-calendar', name: 'Google Calendar', authType: 'oauth',
     availability: 'ready',
     testingNote: 'Connect to import events, meeting context, and scheduling data.',
-    oauth: {
-      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
-      tokenUrl: 'https://oauth2.googleapis.com/token',
-      scopes: ['https://www.googleapis.com/auth/calendar.readonly'],
-      extraParams: { access_type: 'offline', prompt: 'consent' },
-    },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
-    ],
+    oauth: googleOAuth('calendar.readonly'),
+    fields: googleFields,
   },
   {
     id: 'gmail', name: 'Email', authType: 'oauth',
     availability: 'ready',
-    testingNote: 'Google and iCloud accounts with thread-aware, signal-based memory.',
-    oauth: {
-      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
-      tokenUrl: 'https://oauth2.googleapis.com/token',
-      scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
-      extraParams: { access_type: 'offline', prompt: 'consent' },
-    },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
-    ],
+    testingNote: 'Import Gmail messages and conversation threads.',
+    oauth: googleOAuth('gmail.readonly'),
+    fields: googleFields,
   },
   {
     id: 'github', name: 'GitHub', authType: 'oauth',
@@ -194,7 +173,6 @@ const INTEGRATIONS: IntegrationDef[] = [
       authorizeUrl: 'https://gitlab.com/oauth/authorize',
       tokenUrl: 'https://gitlab.com/oauth/token',
       scopes: ['read_api', 'read_user', 'read_repository'],
-      extraParams: { grant_type: 'authorization_code' },
     },
     fields: [
       { key: 'client_id', label: 'Application ID', placeholder: 'GitLab OAuth Application ID' },
@@ -205,9 +183,6 @@ const INTEGRATIONS: IntegrationDef[] = [
     testHeaders: authHeaders('access_token'),
   },
 
-  // ── Beta source families ──
-  // These share the generic configure/connect/test/disconnect contract. Some
-  // use OAuth while providers with first-party personal tokens use api_key.
   {
     id: 'microsoft-365', name: 'Microsoft 365', authType: 'oauth', availability: 'ready',
     testingNote: 'Beta connection through Microsoft Graph for mail, calendar, files, sites, and team conversations.',
@@ -293,7 +268,7 @@ const INTEGRATIONS: IntegrationDef[] = [
     fields: [
       { key: 'api_key', label: 'API key', placeholder: 'pplx-...', secret: true },
     ],
-    testUrl: 'https://api.perplexity.ai/models',
+    testUrl: 'https://api.perplexity.ai/v1/models',
     testHeaders: authHeaders('api_key'),
   },
   {
@@ -397,63 +372,53 @@ const INTEGRATIONS: IntegrationDef[] = [
   },
 ];
 
-/* ── Public API ── */
+const integrations = new Map(defaults.map(def => [def.id, def]));
 
-/** Get the full list of registered integrations. */
+function copyIntegration(def: IntegrationDef): IntegrationDef {
+  const { testHeaders, testBody, testUrl, ...data } = def;
+  return { ...structuredClone(data), testHeaders, testBody, testUrl };
+}
+
 export function listIntegrations(): IntegrationDef[] {
-  return [...INTEGRATIONS];
+  return Array.from(integrations.values(), copyIntegration);
 }
 
-/** Look up an integration by id. */
 export function getIntegration(id: string): IntegrationDef | undefined {
-  return INTEGRATIONS.find(i => i.id === id);
+  const def = integrations.get(id);
+  return def && copyIntegration(def);
 }
 
-/**
- * Register a custom integration at runtime. Apps can call this to add
- * their own providers (e.g. AI services, custom OAuth apps) beyond the
- * default set. If an integration with the same id already exists, it is
- * replaced.
- */
 export function registerIntegration(def: IntegrationDef): void {
-  const idx = INTEGRATIONS.findIndex(i => i.id === def.id);
-  if (idx >= 0) INTEGRATIONS[idx] = def;
-  else INTEGRATIONS.push(def);
+  integrations.set(def.id, copyIntegration(def));
 }
 
-/**
- * Compute public-facing connection status for an integration given its
- * stored config. Does NOT expose secrets — just status, timing, scope info.
- */
+function present(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 export function integrationPublicStatus(
   def: IntegrationDef,
   config: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (def.authType === 'builtin') return { status: 'active' };
-  if (def.authType === 'local') return { status: 'active' };
-
-  if (def.authType === 'oauth') {
-    const connected = Boolean(config.refresh_token || config.access_token);
-    const configured = Boolean(config.client_id && config.client_secret);
-    const expectedScope = def.oauth?.scopes.join(' ');
-    const grantedScope = typeof config.granted_scope === 'string' ? config.granted_scope : undefined;
-    const scope_mismatch = connected && expectedScope && grantedScope ? grantedScope !== expectedScope : false;
-    return {
-      status: connected ? 'active' : configured ? 'configured' : 'disconnected',
-      connected_at: config.connected_at,
-      expected_scope: expectedScope,
-      granted_scope: grantedScope,
-      scope_mismatch: scope_mismatch || undefined,
-    };
-  }
-
+  if (def.authType === 'builtin' || def.authType === 'local') return { status: 'active' };
   if (def.authType === 'api_key') {
-    const hasKey = def.fields?.some(f => f.secret && config[f.key]);
-    const hasAnyField = def.fields?.some(f => config[f.key]);
-    return {
-      status: hasKey || hasAnyField ? 'active' : 'disconnected',
-    };
+    const keys = def.fields?.filter(field => field.secret).map(field => field.key);
+    const active = (keys?.length ? keys : ['api_key']).every(key => present(config[key]));
+    return { status: active ? 'active' : 'disconnected' };
   }
 
-  return { status: 'disconnected' };
+  const configured = present(config.client_id) && present(config.client_secret);
+  const valid = config.expires_at == null || Number(config.expires_at) > Date.now();
+  const connected = (valid && present(config.access_token)) || (configured && present(config.refresh_token));
+  const grantedScope = typeof config.granted_scope === 'string' ? config.granted_scope : undefined;
+  const granted = new Set(grantedScope?.split(/[\s,]+/));
+  const missing = def.oauth?.scopes.some(scope => !granted.has(scope));
+  return {
+    status: connected ? 'active' : configured ? 'configured' : 'disconnected',
+    connected_at: typeof config.connected_at === 'string' || typeof config.connected_at === 'number'
+      ? config.connected_at : undefined,
+    expected_scope: def.oauth?.scopes.join(' '),
+    granted_scope: grantedScope,
+    scope_mismatch: (connected && grantedScope !== undefined && missing) || undefined,
+  };
 }
