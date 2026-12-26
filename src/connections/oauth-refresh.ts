@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { ConnectorEnv } from '../config.js';
+import { type ConnectorEnv, credential, tokenExpiry } from '../config.js';
 import { integrationConfigPath, readIntegrationConfig } from '../integration-config.js';
 import { getIntegration } from '../integration-registry.js';
 import { isRecord, withFileLock, writePrivateJson } from '../private-json.js';
@@ -21,10 +21,6 @@ export function registerTokenEndpoint(serviceId: string, tokenUrl: string): void
   endpointOverrides.set(serviceId, tokenUrl);
 }
 
-function token(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value : undefined;
-}
-
 export async function getFreshAccessToken(env: ConnectorEnv, serviceId: string): Promise<string> {
   const file = resolve(integrationConfigPath(env, serviceId));
   const active = refreshing.get(file);
@@ -40,11 +36,11 @@ export async function getFreshAccessToken(env: ConnectorEnv, serviceId: string):
 
 async function loadToken(env: ConnectorEnv, serviceId: string, file: string): Promise<string> {
   const config = await readIntegrationConfig(env, serviceId);
-  const accessToken = token(config.access_token);
-  const refreshToken = token(config.refresh_token);
-  const clientId = token(config.client_id);
-  const clientSecret = token(config.client_secret);
-  const expiresAt = config.expires_at == null ? Infinity : Number(config.expires_at);
+  const accessToken = credential(config.access_token);
+  const refreshToken = credential(config.refresh_token);
+  const clientId = credential(config.client_id);
+  const clientSecret = credential(config.client_secret);
+  const expiresAt = tokenExpiry(config.expires_at);
   const canRefresh = refreshToken && clientId && clientSecret;
   if (accessToken && expiresAt > Date.now() + (canRefresh ? REFRESH_SKEW_MS : 0)) return accessToken;
 
@@ -70,7 +66,7 @@ async function refresh(
 
   const body: Record<string, string> = { grant_type: 'refresh_token', refresh_token: refreshToken };
   if (serviceId === 'gitlab') {
-    const redirect = token(config.redirect_uri);
+    const redirect = credential(config.redirect_uri);
     if (!redirect) throw new TokenRefreshError('GitLab refresh requires the original redirect_uri');
     body.redirect_uri = redirect;
   }
@@ -101,7 +97,7 @@ async function refresh(
     throw new TokenRefreshError(`Could not reach token endpoint for ${serviceId}`, undefined, { cause });
   }
 
-  const accessToken = isRecord(payload) && token(payload.access_token);
+  const accessToken = isRecord(payload) && credential(payload.access_token);
   if (!response.ok || !isRecord(payload) || payload.error || payload.ok === false || !accessToken) {
     throw new TokenRefreshError(`Failed to refresh ${serviceId} token (HTTP ${response.status})`, response.status);
   }
@@ -117,7 +113,7 @@ async function refresh(
   }
   return {
     access_token: accessToken,
-    refresh_token: token(payload.refresh_token) ?? refreshToken,
+    refresh_token: credential(payload.refresh_token) ?? refreshToken,
     expires_at: expiresAt,
     ...(typeof payload.scope === 'string' && { granted_scope: payload.scope }),
   };

@@ -1,3 +1,5 @@
+import { credential, tokenExpiry } from './config.js';
+
 export type AuthType = 'oauth' | 'api_key' | 'local' | 'builtin';
 export type IntegrationAvailability = 'ready' | 'config_only' | 'coming_soon';
 
@@ -409,10 +411,6 @@ export function registerIntegration(def: IntegrationDef): void {
   integrations.set(def.id, copyIntegration(def));
 }
 
-function present(value: unknown): boolean {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
 export function integrationPublicStatus(
   def: IntegrationDef,
   config: Record<string, unknown>,
@@ -420,13 +418,13 @@ export function integrationPublicStatus(
   if (def.authType === 'builtin' || def.authType === 'local') return { status: 'active' };
   if (def.authType === 'api_key') {
     const keys = def.fields?.filter(field => field.secret).map(field => field.key);
-    const active = (keys?.length ? keys : ['api_key']).every(key => present(config[key]));
+    const active = (keys?.length ? keys : ['api_key']).every(key => credential(config[key]));
     return { status: active ? 'active' : 'disconnected' };
   }
 
-  const configured = present(config.client_id) && present(config.client_secret);
-  const valid = config.expires_at == null || Number(config.expires_at) > Date.now();
-  const connected = (valid && present(config.access_token)) || (configured && present(config.refresh_token));
+  const configured = Boolean(credential(config.client_id) && credential(config.client_secret));
+  const valid = tokenExpiry(config.expires_at) > Date.now();
+  const connected = Boolean((valid && credential(config.access_token)) || (configured && credential(config.refresh_token)));
   const grantedScope = typeof config.granted_scope === 'string' ? config.granted_scope : undefined;
   const granted = new Set(grantedScope?.split(/[\s,]+/));
   const missing = def.oauth?.scopes.some(scope => !granted.has(scope));

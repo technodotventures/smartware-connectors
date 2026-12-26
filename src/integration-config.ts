@@ -1,6 +1,6 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ConnectorEnv } from './config.js';
+import { type ConnectorEnv, tokenExpiry } from './config.js';
 import { checkDirectory, isRecord, readPrivateJson, withFileLock, writePrivateJson } from './private-json.js';
 
 export function integrationConfigPath(env: ConnectorEnv, serviceId: string): string {
@@ -15,6 +15,7 @@ export async function readIntegrationConfig(env: ConnectorEnv, serviceId: string
 
 export async function writeIntegrationConfig(env: ConnectorEnv, serviceId: string, config: Record<string, unknown>): Promise<void> {
   if (!isRecord(config)) throw new TypeError('Expected an integration config object');
+  if (Number.isNaN(tokenExpiry(config.expires_at))) throw new RangeError('Expected expires_at in epoch milliseconds');
   const file = integrationConfigPath(env, serviceId);
   await withFileLock(file, () => writePrivateJson(file, config, true));
 }
