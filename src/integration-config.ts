@@ -1,34 +1,28 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { ConnectorEnv } from './config.js';
+import { checkDirectory, isRecord, readPrivateJson, withFileLock, writePrivateJson } from './private-json.js';
 
 export function integrationConfigPath(env: ConnectorEnv, serviceId: string): string {
-  return path.join(env.dataDir, 'integrations', `${serviceId}.json`);
+  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$/.test(serviceId)) throw new Error('Invalid integration id');
+  return join(env.dataDir, 'integrations', `${serviceId}.json`);
 }
 
 export async function readIntegrationConfig(env: ConnectorEnv, serviceId: string): Promise<Record<string, unknown>> {
-  try {
-    return JSON.parse(await fs.readFile(integrationConfigPath(env, serviceId), 'utf8')) as Record<string, unknown>;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-    throw error;
-  }
+  const file = integrationConfigPath(env, serviceId);
+  return await readPrivateJson(file) ?? {};
 }
 
 export async function writeIntegrationConfig(env: ConnectorEnv, serviceId: string, config: Record<string, unknown>): Promise<void> {
+  if (!isRecord(config)) throw new TypeError('Expected an integration config object');
   const file = integrationConfigPath(env, serviceId);
-  const directory = path.dirname(file);
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  await fs.chmod(directory, 0o700);
-  await fs.writeFile(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  await fs.chmod(file, 0o600);
+  await withFileLock(file, () => writePrivateJson(file, config, true));
 }
 
 export async function deleteIntegrationConfig(env: ConnectorEnv, serviceId: string): Promise<void> {
-  try {
-    await fs.unlink(integrationConfigPath(env, serviceId));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
+  const file = integrationConfigPath(env, serviceId);
+  await withFileLock(file, async () => {
+    await checkDirectory(file);
+    await rm(file, { force: true });
+  });
 }
