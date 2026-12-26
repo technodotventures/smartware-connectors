@@ -38,7 +38,10 @@ switch (operation) {
     console.log(readFileSync(`${command}.images`, 'utf8'));
     break;
   case 'ps':
-    if (existsSync(file)) console.log(JSON.parse(readFileSync(file, 'utf8')).Name);
+    if (existsSync(file)) {
+      const info: unknown = JSON.parse(readFileSync(file, 'utf8'));
+      if (info && typeof info === 'object' && 'Name' in info) console.log(info.Name);
+    }
     break;
   default:
     fail('Unexpected Docker command');

@@ -1,14 +1,18 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { z } from 'zod';
 import type { ConnectorEnv } from '../config.js';
 import { containerName, docker, DockerRuntimeError, OWNER_LABEL, scope } from './docker.js';
 import { imageRef, type McpProviderDef, validateProvider } from './registry.js';
 
-interface Container {
-  Id: string;
-  Config: { Image: string; Labels?: Record<string, string> };
-  State: { Running: boolean };
-  NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> };
-}
+const containerInfo = z.object({
+  Id: z.string().min(1),
+  Config: z.object({ Image: z.string(), Labels: z.record(z.string(), z.string()).nullish() }),
+  State: z.object({ Running: z.boolean() }),
+  NetworkSettings: z.object({
+    Ports: z.record(z.string(), z.array(z.object({ HostIp: z.string(), HostPort: z.string() })).nullable()).nullish(),
+  }),
+});
+type Container = z.infer<typeof containerInfo>;
 
 async function inspect(env: ConnectorEnv, name: string): Promise<Container | undefined> {
   let output: string;
@@ -20,7 +24,12 @@ async function inspect(env: ConnectorEnv, name: string): Promise<Container | und
     }
     throw error;
   }
-  const container: Container = JSON.parse(output);
+  let container: Container;
+  try {
+    container = containerInfo.parse(JSON.parse(output));
+  } catch (cause) {
+    throw new DockerRuntimeError(`Invalid Docker inspection result for ${name}`, cause);
+  }
   if (container.Config.Labels?.[OWNER_LABEL] !== scope(env)) {
     throw new DockerRuntimeError(`Container ${name} is not managed by this environment`);
   }
@@ -150,6 +159,9 @@ export async function shutdownMcpClients(env: ConnectorEnv): Promise<void> {
   const key = scope(env);
   const targets = [...managed.values()].filter(entry => entry.scope === key);
   const results = await Promise.allSettled(targets.map(entry => stopContainer(env, entry.provider)));
-  const errors = results.flatMap(r => r.status === 'rejected' ? [r.reason] : []);
+  const errors: unknown[] = [];
+  for (const result of results) {
+    if (result.status === 'rejected') errors.push(result.reason);
+  }
   if (errors.length) throw new AggregateError(errors, 'Failed to stop MCP containers');
 }

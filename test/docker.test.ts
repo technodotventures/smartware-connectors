@@ -76,9 +76,9 @@ test('live managed calls check tools, carry per-call auth and recover from conta
   await expect(callMcpTool(env, provider.id, 'missing', {})).rejects.toBeInstanceOf(McpToolNotFoundError);
   await expect(callMcpTool(env, provider.id, 'fail', {})).rejects.toBeInstanceOf(McpToolExecutionError);
   const tokens = mcp.requests.filter(req => req.method === 'POST').map(req =>
-    JSON.parse(Buffer.from(req.headers.get('x-auth-data')!, 'base64').toString()).access_token);
-  expect(tokens[0]).toBe('first');
-  expect(tokens.at(-1)).toBe('second');
+    Buffer.from(req.headers.get('x-auth-data')!, 'base64').toString());
+  expect(tokens[0]).toBe(JSON.stringify({ access_token: 'first' }));
+  expect(tokens.at(-1)).toBe(JSON.stringify({ access_token: 'second' }));
   expect((await Bun.file(`${command}.log`).text()).match(/^run /gm)).toHaveLength(2);
   await Bun.write(`${command}.fail`, '1');
   await expect(shutdownMcpClients(env)).rejects.toBeInstanceOf(AggregateError);
@@ -95,7 +95,7 @@ test('readiness failures clean up new containers and unrelated containers are ne
   await installCli(command);
   await expect(ensureContainerRunning(env, provider, 0)).rejects.toThrow('404');
   expect(await Bun.file(`${command}.json`).exists()).toBe(false);
-  await Bun.write(`${command}.json`, JSON.stringify({ Config: { Labels: {} } }));
+  await Bun.write(`${command}.json`, JSON.stringify({ Id: 'other', Config: { Image: 'other', Labels: {} }, State: { Running: true }, NetworkSettings: {} }));
   await expect(ensureContainerRunning(env, provider, 0)).rejects.toThrow('not managed');
   await expect(stopContainer(env, provider)).rejects.toThrow('not managed');
   expect(await Bun.file(`${command}.json`).exists()).toBe(true);
