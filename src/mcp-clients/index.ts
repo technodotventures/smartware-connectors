@@ -6,10 +6,11 @@ export {
   registerMcpProvider,
 } from './registry.js';
 
+export { DockerRuntimeError } from './docker.js';
 export {
-  DockerRuntimeError,
   ensureContainerRunning,
   stopContainer,
+  shutdownMcpClients,
 } from './docker-runtime.js';
 
 export {
@@ -27,5 +28,4 @@ export {
   McpToolExecutionError,
   listMcpTools,
   callMcpTool,
-  shutdownMcpClients,
 } from './client-pool.js';

@@ -1,0 +1,104 @@
+import { expect, test } from 'bun:test';
+import { chmod, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  callMcpTool, DockerRuntimeError, ensureContainerRunning, getMcpHealth, getMcpProvider, imageRef,
+  listMcpProviders, listMcpTools, McpClientError, McpToolExecutionError, McpToolNotFoundError,
+  prewarmProviders, registerMcpProvider, shutdownMcpClients, stopContainer, writeIntegrationConfig,
+} from '../src/index.js';
+import { environment } from './environment.js';
+import { localMcp } from './mcp-server.js';
+
+const provider = getMcpProvider('google-drive')!;
+
+async function installCli(command: string) {
+  const cli = join(import.meta.dir, 'docker-cli.ts');
+  await Bun.write(command, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$0" "$@"\n`);
+  await chmod(command, 0o700);
+  await Bun.write(`${command}.images`, `${imageRef(provider)}\n${getMcpProvider('github')!.image}@sha256:wrong`);
+}
+
+test('provider validation and disabled and unavailable backends', async () => {
+  using env = environment();
+  expect(listMcpProviders().every(p => p.digest?.length === 71)).toBe(true);
+  expect(getMcpProvider('gitlab')).toBeUndefined();
+  for (const input of [{ id: '-d' }, { image: '--network' }, { digest: 'sha256:abc' }, { mcpPath: '@remote' }]) {
+    expect(() => registerMcpProvider({ ...provider, ...input })).toThrow();
+  }
+  expect((await getMcpHealth(env)).docker_error).toBeTruthy();
+  expect((await prewarmProviders(env, [provider.id])).errors).toHaveLength(1);
+  await expect(listMcpTools(env, 'unregistered')).rejects.toBeInstanceOf(McpClientError);
+  await expect(ensureContainerRunning(env, provider, -1)).rejects.toThrow('port');
+  env.mcpClientEnabled = false;
+  expect((await getMcpHealth(env)).docker_error).toBeNull();
+  expect((await prewarmProviders(env)).skipped[0]?.reason).toBe('mcp_disabled');
+  await expect(listMcpTools(env, provider.id)).rejects.toThrow('disabled');
+  await expect(ensureContainerRunning(env, provider, 0)).rejects.toBeInstanceOf(DockerRuntimeError);
+});
+
+test('prewarm coalesces concurrent starts, matches exact digests and shuts down only this environment', async () => {
+  using env = environment();
+  await using mcp = localMcp();
+  env.mcpPortBase = mcp.port;
+  const command = env.mcpDockerCommand;
+  await installCli(command);
+  const [prewarmed, url] = await Promise.all([
+    prewarmProviders(env, [provider.id, provider.id, 'unregistered']),
+    ensureContainerRunning(env, provider, 0),
+  ]);
+  expect(prewarmed.warmed).toEqual([{ id: provider.id, url }]);
+  expect(prewarmed.skipped).toEqual([{ id: 'unregistered', reason: 'unknown_provider' }]);
+  const log = await Bun.file(`${command}.log`).text();
+  expect(log.match(/^run /gm)).toHaveLength(1);
+  expect(log).toContain(`-p 127.0.0.1:${mcp.port}:5000`);
+  expect(log).toContain(imageRef(provider));
+  const health = await getMcpHealth(env);
+  expect(health.providers[0]).toMatchObject({ image_present: true, container_running: true, image_ref: imageRef(provider) });
+  expect(health.providers.find(p => p.id === 'github')?.image_present).toBe(false);
+  await shutdownMcpClients({ ...env, dataDir: join(env.dataDir, 'other') });
+  expect(await Bun.file(`${command}.json`).exists()).toBe(true);
+  await shutdownMcpClients(env);
+  expect(await Bun.file(`${command}.json`).exists()).toBe(false);
+});
+
+test('live managed calls check tools, carry per-call auth and recover from container loss', async () => {
+  using env = environment();
+  await using mcp = localMcp();
+  env.mcpPortBase = mcp.port;
+  const command = env.mcpDockerCommand;
+  await installCli(command);
+  await writeIntegrationConfig(env, provider.id, { access_token: 'first' });
+  expect((await listMcpTools(env, provider.id)).map(t => t.name)).toContain('search_files');
+  await rm(`${command}.json`);
+  await writeIntegrationConfig(env, provider.id, { access_token: 'second' });
+  const result = await callMcpTool(env, provider.id, 'search_files', { q: 'Unknown tool: literal text' });
+  expect(result.content).toEqual([{ type: 'text', text: 'Unknown tool: literal text' }]);
+  await expect(callMcpTool(env, provider.id, 'missing', {})).rejects.toBeInstanceOf(McpToolNotFoundError);
+  await expect(callMcpTool(env, provider.id, 'fail', {})).rejects.toBeInstanceOf(McpToolExecutionError);
+  const tokens = mcp.requests.filter(req => req.method === 'POST').map(req =>
+    JSON.parse(Buffer.from(req.headers.get('x-auth-data')!, 'base64').toString()).access_token);
+  expect(tokens[0]).toBe('first');
+  expect(tokens.at(-1)).toBe('second');
+  expect((await Bun.file(`${command}.log`).text()).match(/^run /gm)).toHaveLength(2);
+  await Bun.write(`${command}.fail`, '1');
+  await expect(shutdownMcpClients(env)).rejects.toBeInstanceOf(AggregateError);
+  await rm(`${command}.fail`);
+  await shutdownMcpClients(env);
+  expect(await Bun.file(`${command}.json`).exists()).toBe(false);
+});
+
+test('readiness failures clean up new containers and unrelated containers are never removed', async () => {
+  using env = environment();
+  using http = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(null, { status: 404 }) });
+  env.mcpPortBase = http.port!;
+  const command = env.mcpDockerCommand;
+  await installCli(command);
+  await expect(ensureContainerRunning(env, provider, 0)).rejects.toThrow('404');
+  expect(await Bun.file(`${command}.json`).exists()).toBe(false);
+  await Bun.write(`${command}.json`, JSON.stringify({ Config: { Labels: {} } }));
+  await expect(ensureContainerRunning(env, provider, 0)).rejects.toThrow('not managed');
+  await expect(stopContainer(env, provider)).rejects.toThrow('not managed');
+  expect(await Bun.file(`${command}.json`).exists()).toBe(true);
+  await rm(`${command}.json`);
+  await stopContainer(env, provider);
+});

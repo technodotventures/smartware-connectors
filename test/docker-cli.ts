@@ -1,0 +1,45 @@
+// A process boundary for the local tests. The real daemon check runs in CI.
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+
+const [, , command, operation, ...args] = process.argv;
+const file = `${command}.json`;
+const flag = (name: string) => args[args.indexOf(name) + 1]!;
+appendFileSync(`${command}.log`, `${operation} ${args.join(' ')}\n`);
+const fail = (message: string) => {
+  console.error(message);
+  process.exit(1);
+};
+
+switch (operation) {
+  case 'run': {
+    if (existsSync(file)) fail('Duplicate container');
+    const [address, port, target] = flag('-p').split(':');
+    const [label, value] = flag('--label').split('=');
+    const container = {
+      Id: 'test-id',
+      Name: flag('--name'),
+      Config: { Image: args.at(-1), Labels: { [label!]: value } },
+      State: { Running: true },
+      NetworkSettings: { Ports: { [`${target}/tcp`]: [{ HostIp: address, HostPort: port }] } },
+    };
+    writeFileSync(file, JSON.stringify(container));
+    console.log(container.Id);
+    break;
+  }
+  case 'container':
+    if (!existsSync(file)) fail('Error: No such container');
+    console.log(readFileSync(file, 'utf8'));
+    break;
+  case 'rm':
+    if (args.at(-1) !== 'test-id' || existsSync(`${command}.fail`)) fail('Cannot remove');
+    rmSync(file);
+    break;
+  case 'images':
+    console.log(readFileSync(`${command}.images`, 'utf8'));
+    break;
+  case 'ps':
+    if (existsSync(file)) console.log(JSON.parse(readFileSync(file, 'utf8')).Name);
+    break;
+  default:
+    fail('Unexpected Docker command');
+}

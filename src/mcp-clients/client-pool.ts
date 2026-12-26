@@ -1,9 +1,10 @@
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import type { Client, CallToolResult } from '@modelcontextprotocol/client';
 
 import type { ConnectorEnv } from '../config.js';
 import { getFreshAccessToken } from '../connections/oauth-refresh.js';
-import { ensureContainerRunning, stopContainer } from './docker-runtime.js';
-import { getMcpProvider, listMcpProviders, type McpProviderDef } from './registry.js';
+import { httpTransport, withMcpClient } from '../mcp/client.js';
+import { ensureContainerRunning } from './docker-runtime.js';
+import { listMcpProviders } from './registry.js';
 
 export interface McpToolSummary {
   name: string;
@@ -12,8 +13,9 @@ export interface McpToolSummary {
 }
 
 export interface McpCallResult {
-  content: unknown;
-  isError: boolean;
+  content: CallToolResult['content'];
+  structuredContent?: unknown;
+  isError: false;
 }
 
 export class McpClientError extends Error {
@@ -39,24 +41,6 @@ export class McpToolExecutionError extends Error {
   }
 }
 
-interface PooledEntry {
-  url: string;
-}
-
-const POOL = new Map<string, PooledEntry>();
-
-function providerIndex(provider: McpProviderDef): number {
-  return listMcpProviders().findIndex(p => p.id === provider.id);
-}
-
-async function ensureProviderUrl(env: ConnectorEnv, provider: McpProviderDef): Promise<string> {
-  const existing = POOL.get(provider.id);
-  if (existing) return existing.url;
-  const url = await ensureContainerRunning(env, provider, providerIndex(provider));
-  POOL.set(provider.id, { url });
-  return url;
-}
-
 async function withClient<T>(
   env: ConnectorEnv,
   providerId: string,
@@ -65,26 +49,18 @@ async function withClient<T>(
   if (!env.mcpClientEnabled) {
     throw new McpClientError('MCP client backend is disabled (set mcpClientEnabled=true)');
   }
-  const provider = getMcpProvider(providerId);
+  const providers = listMcpProviders();
+  const index = providers.findIndex(provider => provider.id === providerId);
+  const provider = providers[index];
   if (!provider) {
     throw new McpClientError(`No MCP provider registered for id: ${providerId}`);
   }
 
-  const url = await ensureProviderUrl(env, provider);
   const accessToken = await getFreshAccessToken(env, provider.id);
+  const url = await ensureContainerRunning(env, provider, index);
   const authDataB64 = Buffer.from(JSON.stringify({ access_token: accessToken })).toString('base64');
 
-  const transport = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: { 'x-auth-data': authDataB64 } },
-  });
-  const client = new Client({ name: 'smartware-connectors', version: '0.1.0' });
-
-  try {
-    await client.connect(transport);
-    return await fn(client);
-  } finally {
-    await client.close().catch(() => {});
-  }
+  return withMcpClient(httpTransport(url, { 'x-auth-data': authDataB64 }), 30_000, fn);
 }
 
 export async function listMcpTools(env: ConnectorEnv, providerId: string): Promise<McpToolSummary[]> {
@@ -93,21 +69,9 @@ export async function listMcpTools(env: ConnectorEnv, providerId: string): Promi
     return resp.tools.map(t => ({
       name: t.name,
       description: t.description,
-      inputSchema: (t.inputSchema ?? {}) as Record<string, unknown>,
+      inputSchema: t.inputSchema,
     }));
   });
-}
-
-/** Extract the first text block from an MCP tool result, if any. */
-function firstTextBlock(content: unknown): string | null {
-  if (!Array.isArray(content)) return null;
-  for (const block of content) {
-    if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
-      const text = (block as { text?: unknown }).text;
-      if (typeof text === 'string') return text;
-    }
-  }
-  return null;
 }
 
 export async function callMcpTool(
@@ -117,31 +81,13 @@ export async function callMcpTool(
   args: Record<string, unknown>,
 ): Promise<McpCallResult> {
   return withClient(env, providerId, async client => {
+    const { tools } = await client.listTools();
+    if (!tools.some(tool => tool.name === toolName)) throw new McpToolNotFoundError(providerId, toolName);
     const result = await client.callTool({ name: toolName, arguments: args });
-    const text = firstTextBlock(result.content);
-
-    // Klavis servers return isError=false with body "Unknown tool: <name>" for unknown tools.
-    if (text && /^Unknown tool:/i.test(text)) {
-      throw new McpToolNotFoundError(providerId, toolName);
-    }
-
-    if (result.isError === true) {
+    if (result.isError) {
+      const text = result.content.find(block => block.type === 'text')?.text;
       throw new McpToolExecutionError(providerId, toolName, text ?? 'unknown error');
     }
-
-    return {
-      content: result.content,
-      isError: false,
-    };
+    return { content: result.content, structuredContent: result.structuredContent, isError: false };
   });
-}
-
-/** Stop every container we've started. Called from app shutdown. */
-export async function shutdownMcpClients(env: ConnectorEnv): Promise<void> {
-  for (const provider of listMcpProviders()) {
-    if (POOL.has(provider.id)) {
-      await stopContainer(env, provider).catch(() => {});
-    }
-  }
-  POOL.clear();
 }
