@@ -59,14 +59,26 @@ export async function readPrivateJson(file: string) {
   }
 }
 
+// JSON would silently turn non-finite numbers and missing array entries into null,
+// and collections like Maps and Sets into empty objects.
+function jsonValue(this: unknown, _key: string, value: unknown): unknown {
+  if ((typeof value === 'number' && !Number.isFinite(value)) ||
+      (value === undefined && Array.isArray(this)) ||
+      (isRecord(value) && Object.getPrototypeOf(value) !== Object.prototype)) {
+    throw new TypeError('Configuration contains a value that cannot be stored as JSON');
+  }
+  return value;
+}
+
 export async function writePrivateJson(file: string, data: object, privateDirectory = false): Promise<void> {
+  const json = JSON.stringify(data, jsonValue, 2);
   const directory = dirname(file);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await checkDirectory(file);
   if (privateDirectory) await chmod(directory, 0o700);
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+    await writeFile(temp, `${json}\n`, { flag: 'wx', mode: 0o600 });
     await rename(temp, file);
   } finally {
     await rm(temp, { force: true });

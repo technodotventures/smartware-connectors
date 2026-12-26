@@ -50,7 +50,11 @@ test('reject invalid or damaged server data without overwriting it', async () =>
     await expect(upsertExternalMcpServer(env, { ...http, transport: 'stdio', command: 'test', ...patch })).rejects.toThrow();
   }
   expect(await listExternalMcpServers(env)).toEqual([]);
+  await expect(upsertExternalMcpServer(env, {
+    ...http, url: 'https://example.org', context_tools: [{ name: 'lookup', arguments: { maximum: NaN } }],
+  })).rejects.toThrow('stored as JSON');
   const store = join(env.dataDir, 'mcp-servers.json');
+  expect(await Bun.file(store).exists()).toBe(false);
   await Bun.write(store, '{"servers":false}');
   await expect(upsertExternalMcpServer(env, { ...http, url: 'https://example.com' })).rejects.toThrow();
   expect(await Bun.file(store).text()).toBe('{"servers":false}');

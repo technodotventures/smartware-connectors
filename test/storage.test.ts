@@ -16,6 +16,9 @@ test('private files are replaced atomically, permissions repaired and deletion i
   expect((await stat(path)).mode & 0o777).toBe(0o600);
   expect((await stat(dirname(path))).mode & 0o777).toBe(0o700);
   await expect(writeIntegrationConfig(env, 'test', { invalid: 1n })).rejects.toThrow();
+  for (const invalid of [NaN, Infinity, new Set(['entry']), new Map([['key', 1]]), [undefined]]) {
+    await expect(writeIntegrationConfig(env, 'test', { nested: { invalid } })).rejects.toThrow('stored as JSON');
+  }
   for (const expires_at of [Infinity, NaN, 'Infinity', true, [Date.now()]]) {
     await expect(writeIntegrationConfig(env, 'test', { expires_at })).rejects.toThrow('expires_at');
   }
