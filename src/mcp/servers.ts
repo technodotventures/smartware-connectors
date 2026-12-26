@@ -27,23 +27,29 @@ const contextTool = z.object({
   query_arg: name.optional(),
   arguments: z.record(z.string(), z.unknown()).optional(),
 });
-const server = z.object({
+const common = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_.:-]{1,80}$/),
   name,
   enabled: z.boolean(),
-  transport: z.enum(['stdio', 'http']),
-  command: name.pipe(processString).optional(),
-  args: z.array(processString).optional(),
-  cwd: name.pipe(processString).optional(),
-  env: z.record(processString.min(1).refine(key => !key.includes('=')), processString).optional(),
-  url: z.string().trim().refine(isHttpEndpoint, 'Expected an HTTP URL without credentials or a fragment').optional(),
-  headers: headers.optional(),
   allowed_tools: z.array(name).optional(),
   context_tools: z.array(contextTool).optional(),
   timeout_ms: z.int().positive().max(2_147_483_647).optional(),
   created_at: name,
   updated_at: name,
-}).refine(s => s.transport === 'http' ? s.url : s.command, 'MCP server requires an HTTP URL or stdio command');
+});
+const http = common.extend({
+  transport: z.literal('http'),
+  url: z.string().trim().refine(isHttpEndpoint, 'Expected an HTTP URL without credentials or a fragment'),
+  headers: headers.optional(),
+});
+const stdio = common.extend({
+  transport: z.literal('stdio'),
+  command: name.pipe(processString),
+  args: z.array(processString).optional(),
+  cwd: name.pipe(processString).optional(),
+  env: z.record(processString.min(1).refine(key => !key.includes('=')), processString).optional(),
+});
+const server = z.discriminatedUnion('transport', [http, stdio]);
 const store = z.object({
   servers: z.array(server).refine(
     servers => new Set(servers.map(s => s.id)).size === servers.length,
@@ -51,7 +57,9 @@ const store = z.object({
   ),
 });
 
-export type ExternalMcpServerConfig = z.infer<typeof server>;
+export type ExternalMcpServerConfig =
+  | (z.infer<typeof http> & { command?: never; cwd?: never; args?: never; env?: never })
+  | (z.infer<typeof stdio> & { url?: never; headers?: never });
 export type ExternalMcpTransport = ExternalMcpServerConfig['transport'];
 export type ExternalMcpContextTool = z.infer<typeof contextTool>;
 
@@ -76,7 +84,7 @@ export function readServers(env: ConnectorEnv): Promise<ExternalMcpServerConfig[
 
 export function publicServer(config: ExternalMcpServerConfig): PublicExternalMcpServerConfig {
   const { env, headers, args: _args, context_tools, ...rest } = config;
-  if (rest.url) rest.url = rest.url.split('?')[0];
+  if (rest.transport === 'http') rest.url = rest.url.replace(/\?.*$/s, '');
   return {
     ...rest,
     context_tools: context_tools?.map(({ name, query_arg }) => ({ name, query_arg })),
@@ -106,7 +114,7 @@ export async function upsertExternalMcpServer(
     const servers = await loadServers(file);
     const existing = servers.find(s => s.id === patch.id);
     const now = new Date().toISOString();
-    const next = server.parse({
+    const next: ExternalMcpServerConfig = server.parse({
       enabled: false,
       timeout_ms: DEFAULT_TIMEOUT_MS,
       ...existing,
@@ -129,15 +137,6 @@ export async function upsertExternalMcpServer(
         if (patch.cwd === undefined) delete next.cwd;
       }
       next.enabled = patch.enabled === true;
-    }
-    if (next.transport === 'http') {
-      delete next.command;
-      delete next.args;
-      delete next.cwd;
-      delete next.env;
-    } else {
-      delete next.url;
-      delete next.headers;
     }
     const updated = [...servers.filter(s => s.id !== next.id), next].sort((a, b) => a.name.localeCompare(b.name));
     await writePrivateJson(file, { servers: updated });

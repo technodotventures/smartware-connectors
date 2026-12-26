@@ -56,6 +56,23 @@ test('reject invalid or damaged server data without overwriting it', async () =>
   expect(await Bun.file(store).text()).toBe('{"servers":false}');
 });
 
+test('unrelated transport settings never erase credentials or disable a working server', async () => {
+  using env = environment();
+  const url = 'https://example.org';
+  const headers = { authorization: 'secret' };
+  await upsertExternalMcpServer(env, { ...http, url, headers, allowed_tools: ['search'] });
+  await upsertExternalMcpServer(env, { id: http.id, args: [], command: '' });
+  const saved = await getExternalMcpServer(env, http.id);
+  expect(saved).toMatchObject({ enabled: true, headers, allowed_tools: ['search'] });
+  expect(saved).not.toHaveProperty('args');
+  await upsertExternalMcpServer(env, { ...http, transport: 'stdio', command: 'test', env: { KEY: 'secret' } });
+  await upsertExternalMcpServer(env, { id: http.id, url: '' });
+  const stdio = await getExternalMcpServer(env, http.id);
+  expect(stdio).toMatchObject({ enabled: true, env: { KEY: 'secret' } });
+  expect(stdio).not.toHaveProperty('headers');
+  expect(stdio).not.toHaveProperty('url');
+});
+
 test('disabled servers never connect for discovery, calls or context search', async () => {
   using env = environment();
   await using mcp = localMcp();

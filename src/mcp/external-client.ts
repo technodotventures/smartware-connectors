@@ -54,9 +54,9 @@ async function withTools<T>(
   const timeout = config.timeout_ms ?? DEFAULT_TIMEOUT_MS;
   const transport = config.transport === 'stdio'
     ? new StdioClientTransport({
-        command: config.command!, args: config.args, cwd: config.cwd, env: config.env, stderr: 'ignore',
+        command: config.command, args: config.args, cwd: config.cwd, env: config.env, stderr: 'ignore',
       })
-    : httpTransport(config.url!, config.headers);
+    : httpTransport(config.url, config.headers);
   return withMcpTools(transport, () => requireServer(env, id, config), (tools, call) => run(config, tools, call), timeout);
 }
 
