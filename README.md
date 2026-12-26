@@ -8,7 +8,7 @@ ESM connector library for [Smartware](https://github.com/technodotventures/Smart
 bun add @technodotventures/smartware-connectors
 ```
 
-The package includes its MCP v2 client. Pass an open SQLite database to the grant and audit functions. Bun apps can use `bun:sqlite`. Node.js 22+ apps can install `better-sqlite3` and pass a database from that package.
+The package includes its MCP v2 client. Pass an open SQLite database to the grant and audit functions. Bun apps can use `bun:sqlite`. Node.js 22+ apps can install `better-sqlite3`. Custom database adapters must support synchronous transactions and prepared statements with `get`, `all`, `iterate` and `run`.
 
 ## Grant access
 
@@ -38,7 +38,7 @@ if (approval) {
 }
 ```
 
-Use epoch milliseconds for expiry. Only `*` is a wildcard. A missing or already resolved request returns `null` on approval or denial. The host must check the grant **before** calling a tool and use `recordMcpCall` to audit each attempt. Audit summaries store argument names or the payload type, omitting argument values.
+Use epoch milliseconds for expiry. Only `*` is a wildcard. The newest active matching grant wins. A missing or already resolved request returns `null` on approval or denial. The host must check the grant **before** calling a tool and use `recordMcpCall` to audit each attempt. Audit summaries store argument names or the payload type, omitting argument values.
 
 ## Connect a provider
 
@@ -72,7 +72,8 @@ export const shutdown = () => shutdownMcpClients(env);
 
 - Use `listIntegrations()` for service metadata. `registerIntegration()` adds or replaces a definition. Refresh uses its OAuth token URL unless the host supplies an explicit `registerTokenEndpoint()` override.
 - For GitLab, persist the original `redirect_uri`. For self-managed instances, set `gitlab_url` to the trusted HTTPS base URL and pass the config to `getIntegration('gitlab', config)` when building the authorization and validation requests.
-- `getFreshAccessToken()` refreshes within one minute of expiry when refresh credentials are available. For short-lived tokens the window is capped at 10% of their lifetime. Concurrent refreshes for identical credentials share a request within a process. Writes replace private JSON files atomically. Give each data directory a single writer process and restrict access to it. Credentials are stored in plaintext with file mode `0600`.
+- `getFreshAccessToken()` refreshes within one minute of expiry when refresh credentials are available. For short-lived tokens the window is capped at 10% of their lifetime. Concurrent refreshes share one request per saved credential revision and endpoint. Replacing the file or changing the endpoint invalidates a pending refresh.
+- Store only JSON values in the configuration. Writes replace files atomically. Give each data directory a single writer process and restrict access to it. Credentials are stored in plaintext with file mode `0600`.
 - Use the names and input schemas from `listMcpTools()` when calling `callMcpTool(env, providerId, toolName, args)`. Missing tools and execution failures raise distinct errors.
 
 ### Docker providers
@@ -92,7 +93,7 @@ registerMcpProvider({
 
 An optional `digest` takes the form `sha256:` followed by 64 lowercase hexadecimal digits. Unpinned custom images use the latest tag. Containers bind to loopback on `mcpPortBase` plus the provider's registration index. Use separate port ranges for concurrent environments. Stop any older unlabelled containers occupying those ports before upgrading. The runtime only manages containers labelled for its environment.
 
-Call `prewarmProviders(env, ids)` to start selected servers early, `getMcpHealth(env)` to check image and container state, and `shutdownMcpClients(env)` after outstanding calls finish. Shutdown reports removal failures in an `AggregateError`.
+Call `prewarmProviders(env, ids)` to start selected servers early, `getMcpHealth(env)` to check image and container state, and `shutdownMcpClients(env)` after outstanding calls finish. The runtime recreates containers when the requested platform changes and removes containers that fail readiness checks. Shutdown reports removal failures in an `AggregateError`.
 
 ### External MCP servers
 
@@ -101,6 +102,8 @@ Use the `/mcp` entry point for `upsertExternalMcpServer`, `listExternalMcpTools`
 Servers start disabled. Partial updates ignore `undefined`. Pass an empty object to clear headers or environment variables and an empty array to clear a tool list. Changes to a destination clear inherited credentials and tool permissions and require explicit enablement. Public listings omit header and environment values, URL queries, command arguments and context arguments. Treat `getExternalMcpServer()` as private.
 
 A nonempty `allowed_tools` restricts access to those names and can authorize an unannotated tool. Otherwise a tool needs `readOnlyHint: true`. Explicitly writable or destructive tools are denied in both cases. Annotations come from the server. Use trusted servers and provider credentials with limited privileges.
+
+Discovery rejects duplicate tool names. Automatic context search selects up to two readable tools per server that accept a text query without other required arguments. Use `context_tools` to specify a query parameter or provide additional arguments.
 
 ## Development
 
