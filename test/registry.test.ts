@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test';
 import { getIntegration, integrationPublicStatus, listIntegrations, registerIntegration } from '../src/index.js';
 
+const builtins = listIntegrations();
+
 test('connection tests require a credential and use the provider’s authorization scheme', () => {
-  for (const integration of listIntegrations()) {
+  for (const integration of builtins) {
     if (!integration.testHeaders) continue;
     const key = integration.authType === 'api_key' ? 'api_key' : 'access_token';
     const raw = ['clickup', 'monday'].includes(integration.id);

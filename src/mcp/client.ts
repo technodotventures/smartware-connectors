@@ -3,7 +3,15 @@ import { Client, StreamableHTTPClientTransport, type Transport } from '@modelcon
 import metadata from '../../package.json' with { type: 'json' };
 
 export function httpTransport(url: string, headers?: Record<string, string>) {
-  return new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers, redirect: 'error' } });
+  return new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers, redirect: 'error' },
+    fetch(input, init) {
+      if (init?.method !== 'DELETE') return fetch(input, init);
+      const timeout = AbortSignal.timeout(2_000);
+      const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+      return fetch(input, { ...init, signal });
+    },
+  });
 }
 
 export async function withMcpClient<T>(
@@ -19,6 +27,10 @@ export async function withMcpClient<T>(
     await client.connect(transport, { timeout });
     return await run(client);
   } finally {
+    if (transport instanceof StreamableHTTPClientTransport && transport.sessionId) {
+      // Failure to end the remote session must not turn a completed tool call into a retry.
+      await transport.terminateSession().catch(() => undefined);
+    }
     await client.close();
   }
 }

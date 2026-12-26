@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { join } from 'node:path';
 import {
   callExternalMcpReadOnlyTool, deleteExternalMcpServer, getExternalMcpServer, listExternalMcpServers,
@@ -96,4 +97,27 @@ test('live stdio discovery and execution use a single connected client', async (
   expect(JSON.stringify(config)).not.toContain('private');
   const result = await callExternalMcpReadOnlyTool(env, config.id, 'search_files', { q: 'stdio' });
   expect(result.content).toEqual([{ type: 'text', text: 'stdio' }]);
+});
+
+test('stateful HTTP sessions are explicitly released even when the tool is missing', async () => {
+  using env = environment();
+  const app = new McpServer({ name: 'session-test', version: '1' });
+  app.registerTool('ping', { annotations: { readOnlyHint: true } }, () => ({ content: [] }));
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: () => 'session' });
+  await app.connect(transport);
+  const closed: (string | null)[] = [];
+  using server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(req) {
+      if (req.method === 'DELETE') closed.push(req.headers.get('mcp-session-id'));
+      return transport.handleRequest(req);
+    },
+  });
+  try {
+    await upsertExternalMcpServer(env, { ...http, url: server.url.href });
+    await expect(callExternalMcpReadOnlyTool(env, 'local', 'absent', {})).rejects.toThrow('not found');
+    expect(closed).toEqual(['session']);
+  } finally {
+    await app.close();
+  }
 });
