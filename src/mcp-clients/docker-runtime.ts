@@ -71,6 +71,7 @@ interface Managed {
 
 const managed = new Map<string, Managed>();
 const closing = new Map<string, Promise<void>>();
+const platformLabel = `${OWNER_LABEL}.platform`;
 
 async function start(env: ConnectorEnv, entry: Managed, port: number, signal: AbortSignal): Promise<string> {
   const { provider } = entry;
@@ -79,31 +80,32 @@ async function start(env: ConnectorEnv, entry: Managed, port: number, signal: Ab
   const url = `http://127.0.0.1:${port}${provider.mcpPath}`;
   function matches(container: Container): boolean {
     const bindings = container.NetworkSettings.Ports?.[`${provider.containerPort}/tcp`];
-    return container.State.Running && container.Config.Image === ref && bindings?.length === 1 &&
+    return container.State.Running && container.Config.Image === ref &&
+      container.Config.Labels?.[platformLabel] === provider.platform && bindings?.length === 1 &&
       bindings[0]?.HostIp === '127.0.0.1' && bindings[0].HostPort === String(port);
   }
 
   const existing = await inspect(env, name);
   signal.throwIfAborted();
-  if (existing) {
-    if (matches(existing)) {
-      await waitReady(url, signal);
-      return url;
-    }
+  const reuse = existing && matches(existing);
+  if (existing && !reuse) {
     await docker(env, ['rm', '-f', existing.Id]);
+    signal.throwIfAborted();
   }
 
-  const id = await docker(env, [
-    'create', '--quiet', '--name', name, '--label', `${OWNER_LABEL}=${scope(env)}`,
-    ...(provider.platform ? ['--platform', provider.platform] : []),
+  const id = reuse ? existing.Id : await docker(env, [
+    'create', '--quiet', '--name', name, '--label', `${OWNER_LABEL}=${entry.scope}`,
+    ...(provider.platform ? ['--platform', provider.platform, '--label', `${platformLabel}=${provider.platform}`] : []),
     '--restart', 'unless-stopped', '-p', `127.0.0.1:${port}:${provider.containerPort}`,
     '-e', 'SKIP_OAUTH=true', ref,
   ], 120_000);
   try {
     signal.throwIfAborted();
-    await docker(env, ['start', id], 30_000);
-    const created = await inspect(env, id);
-    if (!created || !matches(created)) throw new DockerRuntimeError(`Unexpected image or port binding for ${name}`);
+    if (!reuse) {
+      await docker(env, ['start', id], 30_000);
+      const created = await inspect(env, id);
+      if (!created || !matches(created)) throw new DockerRuntimeError(`Unexpected image or port binding for ${name}`);
+    }
     await waitReady(url, signal);
     return url;
   } catch (error) {

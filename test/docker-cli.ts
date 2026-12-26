@@ -22,11 +22,16 @@ if (import.meta.main) {
     case 'create': {
       if (existsSync(file)) fail('Duplicate container');
       const [address, port, target] = flag('-p').split(':');
-      const [label, value] = flag('--label').split('=');
+      const labels: Record<string, string> = {};
+      for (const [index, arg] of args.entries()) {
+        if (arg !== '--label') continue;
+        const [key, value] = args[index + 1]!.split('=');
+        labels[key!] = value!;
+      }
       const container = {
         Id: 'test-id',
         Name: flag('--name'),
-        Config: { Image: args.at(-1), Labels: { [label!]: value } },
+        Config: { Image: args.at(-1), Labels: labels },
         State: { Running: true },
         NetworkSettings: { Ports: { [`${target}/tcp`]: [{ HostIp: address, HostPort: port }] } },
       };

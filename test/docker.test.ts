@@ -178,3 +178,31 @@ test('replacing a managed account during discovery cancels the call before it se
     await shutdownMcpClients(env);
   }
 });
+
+test('recreate a container on platform change and retire it when readiness fails on reuse', async () => {
+  using env = environment();
+  let status = 405;
+  using server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch: () => new Response(null, { status }),
+  });
+  env.mcpPortBase = server.port!;
+  const command = env.mcpDockerCommand;
+  await installDockerCli(command, images);
+  const arm = { ...provider, platform: 'linux/arm64' };
+  try {
+    await ensureContainerRunning(env, provider, 0);
+    await ensureContainerRunning(env, arm, 0);
+    const log = await Bun.file(`${command}.log`).text();
+    expect(log.match(/^create /gm)).toHaveLength(2);
+    expect(log).toContain('--platform linux/arm64');
+    status = 404;
+    await expect(ensureContainerRunning(env, arm, 0)).rejects.toThrow('404');
+    expect(await Bun.file(`${command}.json`).exists()).toBe(false);
+    status = 405;
+    await ensureContainerRunning(env, arm, 0);
+    expect((await Bun.file(`${command}.log`).text()).match(/^create /gm)).toHaveLength(3);
+  } finally {
+    await shutdownMcpClients(env);
+  }
+});
