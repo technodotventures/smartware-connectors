@@ -1,22 +1,18 @@
 import { expect, test } from 'bun:test';
-import { chmod, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   callMcpTool, DockerRuntimeError, ensureContainerRunning, getMcpHealth, getMcpProvider, imageRef,
   listMcpProviders, listMcpTools, McpClientError, McpToolExecutionError, McpToolNotFoundError,
   prewarmProviders, registerMcpProvider, shutdownMcpClients, stopContainer, writeIntegrationConfig,
 } from '../src/index.js';
+import { installDockerCli } from './docker-cli.js';
 import { environment } from './environment.js';
 import { localMcp } from './mcp-server.js';
 
 const provider = getMcpProvider('google-drive')!;
 
-async function installCli(command: string) {
-  const cli = join(import.meta.dir, 'docker-cli.ts');
-  await Bun.write(command, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$0" "$@"\n`);
-  await chmod(command, 0o700);
-  await Bun.write(`${command}.images`, `${imageRef(provider)}\n${getMcpProvider('github')!.image}@sha256:wrong`);
-}
+const images = [imageRef(provider), `${getMcpProvider('github')!.image}@sha256:wrong`];
 
 test('provider validation and disabled and unavailable backends', async () => {
   using env = environment();
@@ -41,7 +37,7 @@ test('prewarm coalesces concurrent starts, matches exact digests and shuts down 
   await using mcp = localMcp();
   env.mcpPortBase = mcp.port;
   const command = env.mcpDockerCommand;
-  await installCli(command);
+  await installDockerCli(command, images);
   const [prewarmed, url] = await Promise.all([
     prewarmProviders(env, [provider.id, provider.id, 'unregistered']),
     ensureContainerRunning(env, provider, 0),
@@ -66,7 +62,7 @@ test('live managed calls check tools, carry per-call auth and recover from conta
   await using mcp = localMcp();
   env.mcpPortBase = mcp.port;
   const command = env.mcpDockerCommand;
-  await installCli(command);
+  await installDockerCli(command, images);
   await writeIntegrationConfig(env, provider.id, { access_token: 'first' });
   expect((await listMcpTools(env, provider.id)).map(t => t.name)).toContain('search_files');
   await rm(`${command}.json`);
@@ -92,7 +88,7 @@ test('readiness failures clean up new containers and unrelated containers are ne
   using http = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(null, { status: 404 }) });
   env.mcpPortBase = http.port!;
   const command = env.mcpDockerCommand;
-  await installCli(command);
+  await installDockerCli(command, images);
   await expect(ensureContainerRunning(env, provider, 0)).rejects.toThrow('404');
   expect(await Bun.file(`${command}.json`).exists()).toBe(false);
   await Bun.write(`${command}.json`, JSON.stringify({ Id: 'other', Config: { Image: 'other', Labels: {} }, State: { Running: true }, NetworkSettings: {} }));
