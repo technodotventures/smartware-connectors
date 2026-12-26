@@ -121,3 +121,17 @@ test('stateful HTTP sessions are explicitly released even when the tool is missi
     await app.close();
   }
 });
+
+test('command edits clear inherited arguments, environment and context credentials', async () => {
+  using env = environment();
+  const server = await upsertExternalMcpServer(env, {
+    ...http, transport: 'stdio', command: 'one', cwd: '/private', args: ['secret'],
+    env: { TOKEN: 'secret' }, context_tools: [{ name: 'lookup', arguments: { key: 'secret' } }],
+  });
+  expect(JSON.stringify(server)).not.toContain('secret');
+  await upsertExternalMcpServer(env, { id: server.id, command: 'two' });
+  const moved = await getExternalMcpServer(env, server.id);
+  expect(JSON.stringify(moved)).not.toContain('secret');
+  expect(moved?.cwd).toBeUndefined();
+  expect(moved?.enabled).toBe(false);
+});

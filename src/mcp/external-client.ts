@@ -3,6 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { ConnectorEnv } from '../config.js';
 import { httpTransport, withMcpClient } from './client.js';
 import {
+  DEFAULT_TIMEOUT_MS,
   type ExternalMcpContextTool,
   type ExternalMcpServerConfig,
   type PublicExternalMcpServerConfig,
@@ -44,7 +45,7 @@ async function withTools<T>(
   config: ExternalMcpServerConfig,
   run: (tools: Tool[], call: Client['callTool']) => Promise<T> | T,
 ): Promise<T> {
-  const timeout = config.timeout_ms ?? 10_000;
+  const timeout = config.timeout_ms ?? DEFAULT_TIMEOUT_MS;
   const transport = config.transport === 'stdio'
     ? new StdioClientTransport({
         command: config.command!, args: config.args, cwd: config.cwd, env: config.env, stderr: 'ignore',

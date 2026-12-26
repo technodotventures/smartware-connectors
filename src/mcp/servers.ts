@@ -1,7 +1,10 @@
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { ConnectorEnv } from '../config.js';
 import { readPrivateJson, withFileLock, writePrivateJson } from '../private-json.js';
+
+export const DEFAULT_TIMEOUT_MS = 10_000;
 
 const name = z.string().trim().min(1);
 const contextTool = z.object({
@@ -19,8 +22,9 @@ const server = z.object({
   cwd: name.optional(),
   env: z.record(z.string(), z.string()).optional(),
   url: z.string().trim().refine(value => {
-    const url = URL.parse(value);
-    return url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.hash;
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.hash;
   }, 'Use headers for credentials and omit URL fragments').optional(),
   headers: z.record(z.string(), z.string()).optional(),
   allowed_tools: z.array(name).optional(),
@@ -35,7 +39,8 @@ export type ExternalMcpServerConfig = z.infer<typeof server>;
 export type ExternalMcpTransport = ExternalMcpServerConfig['transport'];
 export type ExternalMcpContextTool = z.infer<typeof contextTool>;
 
-export interface PublicExternalMcpServerConfig extends Omit<ExternalMcpServerConfig, 'env' | 'headers'> {
+export interface PublicExternalMcpServerConfig extends Omit<ExternalMcpServerConfig, 'env' | 'headers' | 'args' | 'context_tools'> {
+  context_tools?: Omit<ExternalMcpContextTool, 'arguments'>[];
   env_keys: string[];
   header_keys: string[];
 }
@@ -50,10 +55,11 @@ export async function readServers(env: ConnectorEnv): Promise<ExternalMcpServerC
 }
 
 export function publicServer(config: ExternalMcpServerConfig): PublicExternalMcpServerConfig {
-  const { env, headers, ...rest } = config;
+  const { env, headers, args: _args, context_tools, ...rest } = config;
   if (rest.url) rest.url = rest.url.split('?')[0];
   return {
     ...rest,
+    context_tools: context_tools?.map(({ name, query_arg }) => ({ name, query_arg })),
     env_keys: Object.keys(env ?? {}),
     header_keys: Object.keys(headers ?? {}),
   };
@@ -78,7 +84,7 @@ export async function upsertExternalMcpServer(
     const now = new Date().toISOString();
     const next = server.parse({
       enabled: false,
-      timeout_ms: 10_000,
+      timeout_ms: DEFAULT_TIMEOUT_MS,
       ...existing,
       ...input,
       created_at: existing?.created_at ?? now,
@@ -88,13 +94,17 @@ export async function upsertExternalMcpServer(
     if (existing && (
       existing.transport !== next.transport || existing.url !== next.url ||
       existing.command !== next.command || existing.cwd !== next.cwd ||
-      JSON.stringify(existing.args) !== JSON.stringify(next.args)
+      !isDeepStrictEqual(existing.args, next.args)
     )) {
-      next.headers = input.headers;
-      next.env = input.env;
-      next.allowed_tools = input.allowed_tools;
-      next.context_tools = input.context_tools;
-      next.enabled = input.enabled ?? false;
+      if (input.headers === undefined) delete next.headers;
+      if (input.env === undefined) delete next.env;
+      if (input.allowed_tools === undefined) delete next.allowed_tools;
+      if (input.context_tools === undefined) delete next.context_tools;
+      if (existing.command !== next.command || existing.cwd !== next.cwd) {
+        if (input.args === undefined) delete next.args;
+        if (input.cwd === undefined) delete next.cwd;
+      }
+      next.enabled = input.enabled === true;
     }
     if (next.transport === 'http') {
       delete next.command;
