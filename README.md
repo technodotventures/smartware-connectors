@@ -104,7 +104,7 @@ A nonempty `allowed_tools` restricts access to those names and can authorize an 
 
 ## Development
 
-Use the Bun version in `package.json` and Node.js for the native SQLite consumer check. The lint command builds the package first so Oxlint can resolve the same declarations that consumers import.
+Use the Bun version in `package.json` and Node.js for the native SQLite consumer check. Type checking and linting work directly on source files. Build the package before running the Node consumer.
 
 ```sh
 bun install --frozen-lockfile
@@ -112,6 +112,7 @@ bun audit --production --audit-level=low
 bun run typecheck
 bun run lint
 bun test
+bun run build
 node test/consumer.mjs
 bun pm pack --dry-run
 ```

@@ -36,9 +36,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun audit --production --audit-level=low
       - run: bun run typecheck
-      - name: Build the public entry points and lint source and consumers
-        run: bun run lint
+      - run: bun run lint
       - run: bun test
+      - run: bun run build
       - name: Verify Node package imports and native SQLite
         run: node test/consumer.mjs
       - name: Exercise a real Docker container and MCP session
@@ -63,6 +63,6 @@ jobs:
           for entry in '' /connections /mcp-clients /mcp; do
             echo "import '@technodotventures/smartware-connectors$entry';" >> consumer.ts
           done
-          "$GITHUB_WORKSPACE/node_modules/.bin/tsc" --module nodenext --target es2023 --strict --noUncheckedSideEffectImports consumer.ts
+          "$GITHUB_WORKSPACE/node_modules/.bin/tsc" --module nodenext --target es2024 --strict --noUncheckedSideEffectImports consumer.ts
           bun ./consumer.js
           node ./consumer.js

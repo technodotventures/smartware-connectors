@@ -161,7 +161,7 @@ test('authorization stops at the newest matching grant without leaving a read lo
   const wildcard = createConnectionGrant(db, { ...direct, tool_pattern: 'read_*' });
   createConnectionGrant(db, { ...direct, tool_pattern: 'write_*' });
   db.run('UPDATE connection_grants SET created_at = ?', [new Date().toISOString()]);
-  expect(checkConnectionGrant(db, 'alice', 'github', 'read_🗂')).toEqual(expect.objectContaining({ id: wildcard.id }));
+  expect(checkConnectionGrant(db, 'alice', 'github', 'read_🗂')?.id).toBe(wildcard.id);
   revokeConnectionGrant(db, wildcard.id);
   expect(checkConnectionGrant(db, 'alice', 'github', 'read_🗂')?.id).toBe(exact.id);
   db.run('DROP TABLE connection_grants');

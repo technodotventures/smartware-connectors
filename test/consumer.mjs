@@ -5,8 +5,9 @@ import * as connections from '@technodotventures/smartware-connectors/connection
 import * as clients from '@technodotventures/smartware-connectors/mcp-clients';
 import * as external from '@technodotventures/smartware-connectors/mcp';
 
+const root = new Map(Object.entries(connectors));
 for (const entry of [connections, clients, external]) {
-  for (const [name, value] of Object.entries(entry)) assert.equal(connectors[name], value);
+  for (const [name, value] of Object.entries(entry)) assert.equal(root.get(name), value);
 }
 
 const db = new Database(':memory:');

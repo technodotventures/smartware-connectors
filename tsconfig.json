@@ -4,6 +4,15 @@
     "module": "NodeNext",
     "lib": ["ES2024"],
     "types": ["bun", "node"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "paths": {
+      "@technodotventures/smartware-connectors": ["./src/index.ts"],
+      "@technodotventures/smartware-connectors/connections": ["./src/connections/index.ts"],
+      "@technodotventures/smartware-connectors/mcp-clients": ["./src/mcp-clients/index.ts"],
+      "@technodotventures/smartware-connectors/mcp": ["./src/mcp/external-client.ts"]
+    },
     "strict": true,
     "verbatimModuleSyntax": true,
     "noImplicitOverride": true,
