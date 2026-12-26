@@ -135,3 +135,20 @@ test('command edits clear inherited arguments, environment and context credentia
   expect(moved?.cwd).toBeUndefined();
   expect(moved?.enabled).toBe(false);
 });
+
+test('server edits snapshot the submitted destination and reject conflicting stored identities', async () => {
+  using env = environment();
+  const config = { ...http, url: 'https://original.example', headers: { token: 'before' } };
+  const pending = upsertExternalMcpServer(env, config);
+  config.url = 'https://other.example';
+  config.headers.token = 'after';
+  expect((await pending).url).toBe('https://original.example');
+  const stored = await getExternalMcpServer(env, 'local');
+  expect(stored?.headers?.token).toBe('before');
+  const file = join(env.dataDir, 'mcp-servers.json');
+  const invalid = JSON.stringify({ servers: [stored, { ...stored, enabled: false }] });
+  await Bun.write(file, invalid);
+  await expect(listExternalMcpServers(env)).rejects.toThrow('Duplicate MCP server id');
+  await expect(deleteExternalMcpServer(env, 'local')).rejects.toThrow('Duplicate MCP server id');
+  expect(await Bun.file(file).text()).toBe(invalid);
+});

@@ -33,7 +33,12 @@ const server = z.object({
   created_at: name,
   updated_at: name,
 }).refine(s => s.transport === 'http' ? s.url : s.command, 'MCP server requires an HTTP URL or stdio command');
-const store = z.object({ servers: z.array(server) });
+const store = z.object({
+  servers: z.array(server).refine(
+    servers => new Set(servers.map(s => s.id)).size === servers.length,
+    'Duplicate MCP server id',
+  ),
+});
 
 export type ExternalMcpServerConfig = z.infer<typeof server>;
 export type ExternalMcpTransport = ExternalMcpServerConfig['transport'];
@@ -49,9 +54,13 @@ function storePath(env: ConnectorEnv): string {
   return join(env.dataDir, 'mcp-servers.json');
 }
 
-export async function readServers(env: ConnectorEnv): Promise<ExternalMcpServerConfig[]> {
-  const parsed = await readPrivateJson(storePath(env));
+async function loadServers(file: string): Promise<ExternalMcpServerConfig[]> {
+  const parsed = await readPrivateJson(file);
   return parsed ? store.parse(parsed).servers : [];
+}
+
+export function readServers(env: ConnectorEnv): Promise<ExternalMcpServerConfig[]> {
+  return loadServers(storePath(env));
 }
 
 export function publicServer(config: ExternalMcpServerConfig): PublicExternalMcpServerConfig {
@@ -78,15 +87,16 @@ export async function upsertExternalMcpServer(
   input: Partial<ExternalMcpServerConfig>,
 ): Promise<PublicExternalMcpServerConfig> {
   const file = storePath(env);
+  const patch = structuredClone(input);
   return withFileLock(file, async () => {
-    const servers = await readServers(env);
-    const existing = servers.find(s => s.id === input.id);
+    const servers = await loadServers(file);
+    const existing = servers.find(s => s.id === patch.id);
     const now = new Date().toISOString();
     const next = server.parse({
       enabled: false,
       timeout_ms: DEFAULT_TIMEOUT_MS,
       ...existing,
-      ...input,
+      ...patch,
       created_at: existing?.created_at ?? now,
       updated_at: now,
     });
@@ -96,15 +106,15 @@ export async function upsertExternalMcpServer(
       existing.command !== next.command || existing.cwd !== next.cwd ||
       !isDeepStrictEqual(existing.args, next.args)
     )) {
-      if (input.headers === undefined) delete next.headers;
-      if (input.env === undefined) delete next.env;
-      if (input.allowed_tools === undefined) delete next.allowed_tools;
-      if (input.context_tools === undefined) delete next.context_tools;
+      if (patch.headers === undefined) delete next.headers;
+      if (patch.env === undefined) delete next.env;
+      if (patch.allowed_tools === undefined) delete next.allowed_tools;
+      if (patch.context_tools === undefined) delete next.context_tools;
       if (existing.command !== next.command || existing.cwd !== next.cwd) {
-        if (input.args === undefined) delete next.args;
-        if (input.cwd === undefined) delete next.cwd;
+        if (patch.args === undefined) delete next.args;
+        if (patch.cwd === undefined) delete next.cwd;
       }
-      next.enabled = input.enabled === true;
+      next.enabled = patch.enabled === true;
     }
     if (next.transport === 'http') {
       delete next.command;
@@ -124,7 +134,7 @@ export async function upsertExternalMcpServer(
 export async function deleteExternalMcpServer(env: ConnectorEnv, id: string): Promise<boolean> {
   const file = storePath(env);
   return withFileLock(file, async () => {
-    const servers = await readServers(env);
+    const servers = await loadServers(file);
     const next = servers.filter(s => s.id !== id);
     if (servers.length === next.length) return false;
     await writePrivateJson(file, { servers: next });

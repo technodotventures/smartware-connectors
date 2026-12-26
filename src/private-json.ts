@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { chmod, lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, resolve } from 'node:path';
 
 const pending = new Map<string, Promise<unknown>>();
 
 // Serialize read-modify-write operations on the same file in this process.
 export async function withFileLock<T>(file: string, update: () => Promise<T>): Promise<T> {
-  const key = resolve(file);
+  const key = resolve(dirname(file), basename(file).toLowerCase());
   const previous = pending.get(key);
   const result = (previous ?? Promise.resolve()).then(update, update);
   pending.set(key, result);
@@ -26,6 +26,13 @@ export async function checkDirectory(file: string): Promise<void> {
   const directory = dirname(file);
   try {
     if (!(await lstat(directory)).isDirectory()) throw new Error(`Expected a directory at ${directory}`);
+    // A case-insensitive volume must not let one service open a different service's credentials.
+    const name = basename(file);
+    const entries = await readdir(directory);
+    if (!entries.includes(name) && entries.some(entry => entry.toLowerCase() === name.toLowerCase())) {
+      await lstat(file);
+      throw new Error(`Conflicting filename case for ${name}`);
+    }
   } catch (error) {
     if (!isRecord(error) || error.code !== 'ENOENT') throw error;
   }
@@ -45,6 +52,7 @@ export async function readPrivateJson(file: string): Promise<Record<string, unkn
     }
   } catch (error) {
     if (isRecord(error) && error.code === 'ENOENT') return undefined;
+    if (error instanceof SyntaxError) throw new SyntaxError(`Invalid JSON in ${file}`);
     throw error;
   }
 }

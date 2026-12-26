@@ -48,3 +48,30 @@ test('config rejects invalid documents, traversal and symlinks', async () => {
   await expect(writeIntegrationConfig(another, 'test', {})).rejects.toThrow();
   expect(await readIntegrationConfig(env, 'test')).toEqual({ new: true });
 });
+
+test('writes snapshot nested credentials at the time of submission', async () => {
+  using env = environment();
+  const config = { expires_at: 1, extra: { owner: 'original' } };
+  const saved = writeIntegrationConfig(env, 'snapshot', config);
+  config.expires_at = NaN;
+  config.extra.owner = 'mutated';
+  await saved;
+  expect(await readIntegrationConfig(env, 'snapshot')).toEqual({ expires_at: 1, extra: { owner: 'original' } });
+  await expect(writeIntegrationConfig(env, 'snapshot', { toJSON: () => null })).rejects.toThrow();
+  await writeFile(integrationConfigPath(env, 'snapshot'), 'private-token');
+  await expect(readIntegrationConfig(env, 'snapshot')).rejects.toThrow('Invalid JSON in');
+});
+
+test('case aliases cannot read, replace or remove another service on insensitive filesystems', async () => {
+  using env = environment();
+  await writeIntegrationConfig(env, 'Camel', { access_token: 'token' });
+  if (await Bun.file(integrationConfigPath(env, 'camel')).exists()) {
+    await expect(readIntegrationConfig(env, 'camel')).rejects.toThrow('filename case');
+    await expect(deleteIntegrationConfig(env, 'camel')).rejects.toThrow('filename case');
+    await expect(writeIntegrationConfig(env, 'camel', {})).rejects.toThrow('filename case');
+  } else {
+    await writeIntegrationConfig(env, 'camel', { access_token: 'other' });
+    expect((await readIntegrationConfig(env, 'camel')).access_token).toBe('other');
+  }
+  expect((await readIntegrationConfig(env, 'Camel')).access_token).toBe('token');
+});
