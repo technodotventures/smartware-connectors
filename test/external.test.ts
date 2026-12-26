@@ -211,3 +211,42 @@ test('a stalled call times out without suppressing the next context source', asy
   expect(slow.requests.some(req => req.headers.get('mcp-method') === 'tools/call')).toBe(true);
   expect(result.map(r => r.server_id)).toEqual(['fast']);
 });
+
+function withCatalog(tools: unknown[]) {
+  return localMcp(async request => {
+    if (request.headers.get('mcp-method') !== 'tools/list') return;
+    const body: unknown = await request.json();
+    if (!body || typeof body !== 'object' || !('id' in body)) throw new Error('Expected an MCP request ID');
+    return Response.json({
+      jsonrpc: '2.0', id: body.id, result: { tools, resultType: 'complete', ttlMs: 0, cacheScope: 'private' },
+    });
+  });
+}
+
+const searchTool = {
+  name: 'search_files', annotations: { readOnlyHint: true },
+  inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
+};
+
+test('conflicting metadata for one tool name blocks invocation and context retrieval', async () => {
+  using env = environment();
+  await using mcp = withCatalog([searchTool, { ...searchTool, annotations: { readOnlyHint: false } }]);
+  await upsertExternalMcpServer(env, { ...http, url: mcp.url });
+  await expect(listExternalMcpTools(env, http.id)).rejects.toThrow('Duplicate MCP tool');
+  await expect(callExternalMcpReadOnlyTool(env, http.id, 'search_files', { q: 'private' })).rejects.toThrow('Duplicate MCP tool');
+  expect(await searchExternalMcpContext(env, 'private')).toEqual([]);
+  expect(mcp.requests.some(req => req.headers.get('mcp-method') === 'tools/call')).toBe(false);
+});
+
+test('automatic context selection skips incompatible inputs without using up the candidate limit', async () => {
+  using env = environment();
+  await using mcp = withCatalog([
+    { ...searchTool, name: 'search_team', inputSchema: { ...searchTool.inputSchema, required: ['q', 'team'] } },
+    { ...searchTool, name: 'get_number', inputSchema: { type: 'object', properties: { q: { type: 'integer' } } } },
+    searchTool,
+  ]);
+  await upsertExternalMcpServer(env, { ...http, url: mcp.url });
+  const context = await searchExternalMcpContext(env, 'test');
+  expect(context.map(item => item.text)).toEqual(['test']);
+  expect(mcp.requests.filter(req => req.headers.get('mcp-method') === 'tools/call')).toHaveLength(1);
+});

@@ -14,7 +14,8 @@ export function httpTransport(url: string, headers?: Record<string, string>) {
   });
 }
 
-export type ToolOperation<T> = (tools: Tool[], call: Client['callTool']) => Promise<T> | T;
+export type ToolCatalog = ReadonlyMap<string, Tool>;
+export type ToolOperation<T> = (tools: ToolCatalog, call: Client['callTool']) => Promise<T> | T;
 
 export async function withMcpTools<T>(
   transport: Transport,
@@ -30,7 +31,9 @@ export async function withMcpTools<T>(
   try {
     await client.connect(transport, { timeout: connectTimeout });
     const { tools } = await client.listTools(undefined, { timeout });
-    return await run(tools, async params => {
+    const catalog = new Map(tools.map(tool => [tool.name, tool]));
+    if (catalog.size !== tools.length) throw new Error('Duplicate MCP tool names in discovery');
+    return await run(catalog, async params => {
       await beforeCall();
       return client.callTool(params, { timeout });
     });

@@ -2,7 +2,7 @@ import type { CallToolResult, Client, Tool } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { isDeepStrictEqual } from 'node:util';
 import type { ConnectorEnv } from '../config.js';
-import { httpTransport, withMcpTools } from './client.js';
+import { httpTransport, type ToolCatalog, withMcpTools } from './client.js';
 import {
   DEFAULT_TIMEOUT_MS,
   type ExternalMcpContextTool,
@@ -46,7 +46,7 @@ async function requireServer(env: ConnectorEnv, id: string, expected?: ExternalM
 async function withTools<T>(
   env: ConnectorEnv,
   id: string,
-  run: (config: ExternalMcpServerConfig, tools: Tool[], call: Client['callTool']) => Promise<T> | T,
+  run: (config: ExternalMcpServerConfig, tools: ToolCatalog, call: Client['callTool']) => Promise<T> | T,
   expected?: ExternalMcpServerConfig,
 ): Promise<T> {
   env = { ...env };
@@ -66,7 +66,7 @@ export async function listExternalMcpTools(env: ConnectorEnv, serverId: string):
 }> {
   return withTools(env, serverId, (config, tools) => ({
     server: publicServer(config),
-    tools: tools.map(tool => ({ ...tool, read_only_allowed: allowed(config, tool) })),
+    tools: Array.from(tools.values(), tool => ({ ...tool, read_only_allowed: allowed(config, tool) })),
   }));
 }
 
@@ -78,22 +78,29 @@ export async function callExternalMcpReadOnlyTool(
 ): Promise<CallToolResult> {
   args = structuredClone(args);
   return withTools(env, serverId, (config, tools, call) => {
-    const tool = tools.find(candidate => candidate.name === toolName);
+    const tool = tools.get(toolName);
     if (!tool) throw new Error('MCP tool not found');
     if (!allowed(config, tool)) throw new Error('MCP tool is not allowed for read-only access');
     return call({ name: toolName, arguments: args });
   });
 }
 
-function inferQueryArg(tool: Tool) {
-  const properties = tool.inputSchema.properties ?? {};
-  return ['query', 'q', 'search', 'term', 'text'].find(key => Object.hasOwn(properties, key));
+function inferQueryArg({ inputSchema }: Tool, args: Record<string, unknown> = {}) {
+  const { properties = {}, required = [] } = inputSchema;
+  return ['query', 'q', 'search', 'term', 'text'].find(key => {
+    if (!Object.hasOwn(properties, key) || required.some(name => name !== key && !Object.hasOwn(args, name))) return false;
+    const schema = properties[key];
+    if (schema === false) return false;
+    if (!schema || typeof schema !== 'object' || !('type' in schema)) return true;
+    return schema.type === 'string' || (Array.isArray(schema.type) && schema.type.includes('string'));
+  });
 }
 
-function contextTools(config: ExternalMcpServerConfig, tools: Tool[]): ExternalMcpContextTool[] {
+function contextTools(config: ExternalMcpServerConfig, tools: ToolCatalog): ExternalMcpContextTool[] {
   if (config.context_tools?.length) return config.context_tools;
   const candidates: ExternalMcpContextTool[] = [];
-  for (const tool of tools) {
+  for (const tool of tools.values()) {
+    if (!allowed(config, tool)) continue;
     const text = `${tool.name} ${tool.description ?? ''}`.replaceAll('_', ' ');
     if (!/\b(search|query|find|lookup|list|read|get)\b/i.test(text)) continue;
     const queryArg = inferQueryArg(tool);
@@ -109,7 +116,7 @@ function stringifyToolResult(result: CallToolResult): string {
     if (block.type === 'resource' && 'text' in block.resource) return block.resource.text;
     if (block.type === 'resource_link') return `${block.name}: ${block.uri}`;
     return '';
-  }).filter(Boolean);
+  }).filter(text => text.trim());
   return blocks.join('\n\n') || JSON.stringify(result.structuredContent) || '';
 }
 
@@ -128,16 +135,15 @@ export async function searchExternalMcpContext(
     if (!server.enabled) continue;
     try {
       await withTools(env, server.id, async (config, tools, call) => {
-        const readable = tools.filter(tool => allowed(config, tool));
-        for (const selected of contextTools(config, readable)) {
+        for (const selected of contextTools(config, tools)) {
           if (results.length >= limit) break;
-          const tool = readable.find(candidate => candidate.name === selected.name);
-          if (!tool) continue;
-          const arg = selected.query_arg ?? inferQueryArg(tool) ?? 'query';
+          const tool = tools.get(selected.name);
+          if (!tool || !allowed(config, tool)) continue;
+          const arg = selected.query_arg ?? inferQueryArg(tool, selected.arguments) ?? 'query';
           const result = await call({ name: tool.name, arguments: { ...selected.arguments, [arg]: query } })
             .catch(() => undefined);
           if (!result || result.isError) continue;
-          const text = stringifyToolResult(result).slice(0, 4000);
+          const text = stringifyToolResult(result).slice(0, 4000).toWellFormed();
           if (!text.trim()) continue;
           results.push({
             server_id: config.id,

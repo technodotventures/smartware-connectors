@@ -68,7 +68,7 @@ async function withTools<T>(
 }
 
 export async function listMcpTools(env: ConnectorEnv, providerId: string): Promise<McpToolSummary[]> {
-  return withTools(env, providerId, tools => tools.map(({ name, description, inputSchema }) => ({
+  return withTools(env, providerId, tools => Array.from(tools.values(), ({ name, description, inputSchema }) => ({
     name, description, inputSchema,
   })));
 }
@@ -81,7 +81,7 @@ export async function callMcpTool(
 ): Promise<McpCallResult> {
   args = structuredClone(args);
   return withTools(env, providerId, async (tools, call) => {
-    if (!tools.some(tool => tool.name === toolName)) throw new McpToolNotFoundError(providerId, toolName);
+    if (!tools.has(toolName)) throw new McpToolNotFoundError(providerId, toolName);
     const result = await call({ name: toolName, arguments: args });
     if (result.isError) {
       const text = result.content.find(block => block.type === 'text')?.text;
