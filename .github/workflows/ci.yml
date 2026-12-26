@@ -52,12 +52,17 @@ jobs:
           CMD ["bun", "/server.js", "http"]
           DOCKERFILE
           bun test/docker-live.ts
-      - name: Verify published package surface
+      - name: Compile and run all entry points from a clean tarball install
         if: matrix.node-version == 26
         run: |
-          bun pm pack --ignore-scripts --filename "$RUNNER_TEMP/connectors.tgz"
-          tar -tf "$RUNNER_TEMP/connectors.tgz" > "$RUNNER_TEMP/files"
-          for entry in index connections/index mcp-clients/index mcp/external-client; do
-            grep -Fx "package/dist/$entry.js" "$RUNNER_TEMP/files"
-            grep -Fx "package/dist/$entry.d.ts" "$RUNNER_TEMP/files"
+          consumer="$(mktemp -d)"
+          bun pm pack --ignore-scripts --filename "$consumer/connectors.tgz"
+          cd "$consumer"
+          echo '{"private":true,"type":"module"}' > package.json
+          bun add --ignore-scripts ./connectors.tgz
+          for entry in '' /connections /mcp-clients /mcp; do
+            echo "import '@technodotventures/smartware-connectors$entry';" >> consumer.ts
           done
+          "$GITHUB_WORKSPACE/node_modules/.bin/tsc" --module nodenext --target es2023 --strict --noUncheckedSideEffectImports consumer.ts
+          bun consumer.js
+          node consumer.js

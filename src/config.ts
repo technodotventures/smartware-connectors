@@ -1,3 +1,5 @@
+/// <reference types="node" preserve="true" />
+
 export interface ConnectorEnv {
   /** Root directory for data files (integrations/, mcp-servers.json, etc.) */
   dataDir: string;
