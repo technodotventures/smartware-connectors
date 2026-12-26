@@ -1,3 +1,4 @@
+import { validateHeaderName, validateHeaderValue } from 'node:http';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -7,6 +8,20 @@ import { readPrivateJson, withFileLock, writePrivateJson } from '../private-json
 export const DEFAULT_TIMEOUT_MS = 10_000;
 
 const name = z.string().trim().min(1);
+const processString = z.string().refine(value => !value.includes('\0'), 'Unexpected null byte');
+const headers = z.record(z.string(), z.string()).refine(values => {
+  const names = new Set<string>();
+  try {
+    for (const [key, value] of Object.entries(values)) {
+      validateHeaderName(key);
+      validateHeaderValue(key, value);
+      names.add(key.toLowerCase());
+    }
+  } catch {
+    return false;
+  }
+  return names.size === Object.keys(values).length;
+}, 'Invalid or duplicate HTTP header');
 const contextTool = z.object({
   name,
   query_arg: name.optional(),
@@ -17,16 +32,16 @@ const server = z.object({
   name,
   enabled: z.boolean(),
   transport: z.enum(['stdio', 'http']),
-  command: name.optional(),
-  args: z.array(z.string()).optional(),
-  cwd: name.optional(),
-  env: z.record(z.string(), z.string()).optional(),
+  command: name.pipe(processString).optional(),
+  args: z.array(processString).optional(),
+  cwd: name.pipe(processString).optional(),
+  env: z.record(processString.min(1).refine(key => !key.includes('=')), processString).optional(),
   url: z.string().trim().refine(value => {
     if (!URL.canParse(value)) return false;
     const url = new URL(value);
     return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.hash;
   }, 'Use headers for credentials and omit URL fragments').optional(),
-  headers: z.record(z.string(), z.string()).optional(),
+  headers: headers.optional(),
   allowed_tools: z.array(name).optional(),
   context_tools: z.array(contextTool).optional(),
   timeout_ms: z.int().positive().max(2_147_483_647).optional(),
@@ -88,6 +103,9 @@ export async function upsertExternalMcpServer(
 ): Promise<PublicExternalMcpServerConfig> {
   const file = storePath(env);
   const patch = structuredClone(input);
+  for (const key of Object.keys(patch) as (keyof ExternalMcpServerConfig)[]) {
+    if (patch[key] === undefined) delete patch[key];
+  }
   return withFileLock(file, async () => {
     const servers = await loadServers(file);
     const existing = servers.find(s => s.id === patch.id);

@@ -20,7 +20,9 @@ test('concurrent store mutations, partial edits and destination changes keep cre
   const servers = await listExternalMcpServers(env);
   expect(servers.map(s => s.id)).toEqual(['another', 'local']);
   expect(JSON.stringify(servers)).not.toContain('private');
-  const edited = await upsertExternalMcpServer(env, { id: 'local', name: 'Updated' });
+  const edited = await upsertExternalMcpServer(env, {
+    id: 'local', name: 'Updated', enabled: undefined, allowed_tools: undefined, headers: undefined,
+  });
   expect(edited.enabled).toBe(true);
   expect(edited.header_keys).toEqual(['Authorization']);
   expect(edited.allowed_tools).toEqual(['test']);
@@ -39,6 +41,15 @@ test('reject invalid or damaged server data without overwriting it', async () =>
     await expect(upsertExternalMcpServer(env, { ...http, url })).rejects.toThrow();
   }
   await expect(upsertExternalMcpServer(env, { ...http, url: 'https://example.com', timeout_ms: 0 })).rejects.toThrow();
+  const invalidHeaders: Record<string, string>[] = [{ 'bad key': 'x' }, { 'x-key': 'bad\nvalue' }, { Auth: 'one', auth: 'two' }];
+  for (const headers of invalidHeaders) {
+    await expect(upsertExternalMcpServer(env, { ...http, url: 'https://example.com', headers }))
+      .rejects.toThrow('Invalid or duplicate HTTP header');
+  }
+  for (const patch of [{ command: 'a\0b' }, { args: ['a\0b'] }, { env: { 'bad=key': 'value' } }]) {
+    await expect(upsertExternalMcpServer(env, { ...http, transport: 'stdio', command: 'test', ...patch })).rejects.toThrow();
+  }
+  expect(await listExternalMcpServers(env)).toEqual([]);
   const store = join(env.dataDir, 'mcp-servers.json');
   await Bun.write(store, '{"servers":false}');
   await expect(upsertExternalMcpServer(env, { ...http, url: 'https://example.com' })).rejects.toThrow();

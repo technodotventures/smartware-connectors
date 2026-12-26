@@ -98,7 +98,7 @@ Call `prewarmProviders(env, ids)` to start selected servers early, `getMcpHealth
 
 Use the `/mcp` entry point for `upsertExternalMcpServer`, `listExternalMcpTools`, `callExternalMcpReadOnlyTool` and `searchExternalMcpContext`. Configure only trusted URLs and commands. A stdio command runs with the app's operating system permissions.
 
-Servers start disabled. Changes to a destination clear inherited credentials and tool permissions and require explicit enablement. Public listings omit header and environment values, URL queries, command arguments and context arguments. Treat `getExternalMcpServer()` as private.
+Servers start disabled. Partial updates ignore `undefined`. Pass an empty object to clear headers or environment variables and an empty array to clear a tool list. Changes to a destination clear inherited credentials and tool permissions and require explicit enablement. Public listings omit header and environment values, URL queries, command arguments and context arguments. Treat `getExternalMcpServer()` as private.
 
 A nonempty `allowed_tools` restricts access to those names and can authorize an unannotated tool. Otherwise a tool needs `readOnlyHint: true`. Explicitly writable or destructive tools are denied in both cases. Annotations come from the server. Use trusted servers and provider credentials with limited privileges.
 
