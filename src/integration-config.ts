@@ -10,7 +10,7 @@ export function integrationConfigPath(env: ConnectorEnv, serviceId: string): str
 
 export async function readIntegrationConfig(env: ConnectorEnv, serviceId: string): Promise<Record<string, unknown>> {
   const file = integrationConfigPath(env, serviceId);
-  return await readPrivateJson(file) ?? {};
+  return (await readPrivateJson(file))?.data ?? {};
 }
 
 export async function writeIntegrationConfig(env: ConnectorEnv, serviceId: string, config: Record<string, unknown>): Promise<void> {

@@ -179,3 +179,39 @@ test('short-lived tokens can be reused instead of rotating on every call', async
   expect(await getFreshAccessToken(env, 'brief')).toBe('brief');
   expect(refreshes).toBe(1);
 });
+
+test('reconnecting with identical credentials invalidates the earlier refresh', async () => {
+  using env = environment();
+  const id = 'same-account';
+  using server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch() {
+      await deleteIntegrationConfig(env, id);
+      await writeIntegrationConfig(env, id, credentials);
+      return Response.json({ access_token: 'stale' });
+    },
+  });
+  registerTokenEndpoint(id, server.url.href);
+  await writeIntegrationConfig(env, id, credentials);
+  await expect(getFreshAccessToken(env, id)).rejects.toThrow('changed');
+  expect(await readIntegrationConfig(env, id)).toEqual(credentials);
+});
+
+test('endpoint replacement invalidates responses still in flight', async () => {
+  using env = environment();
+  const id = 'moved';
+  using next = Bun.serve({
+    hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ access_token: 'current' }),
+  });
+  using original = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch() {
+      registerTokenEndpoint(id, next.url.href);
+      return Response.json({ access_token: 'stale' });
+    },
+  });
+  registerTokenEndpoint(id, original.url.href);
+  await writeIntegrationConfig(env, id, credentials);
+  await expect(getFreshAccessToken(env, id)).rejects.toThrow('changed');
+  expect(await getFreshAccessToken(env, id)).toBe('current');
+});

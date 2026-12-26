@@ -2,7 +2,7 @@ import { validateHeaderName, validateHeaderValue } from 'node:http';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import type { ConnectorEnv } from '../config.js';
+import { type ConnectorEnv, isHttpEndpoint } from '../config.js';
 import { readPrivateJson, withFileLock, writePrivateJson } from '../private-json.js';
 
 export const DEFAULT_TIMEOUT_MS = 10_000;
@@ -36,11 +36,7 @@ const server = z.object({
   args: z.array(processString).optional(),
   cwd: name.pipe(processString).optional(),
   env: z.record(processString.min(1).refine(key => !key.includes('=')), processString).optional(),
-  url: z.string().trim().refine(value => {
-    if (!URL.canParse(value)) return false;
-    const url = new URL(value);
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.href.includes('#');
-  }, 'Use headers for credentials and omit URL fragments').optional(),
+  url: z.string().trim().refine(isHttpEndpoint, 'Expected an HTTP URL without credentials or a fragment').optional(),
   headers: headers.optional(),
   allowed_tools: z.array(name).optional(),
   context_tools: z.array(contextTool).optional(),
@@ -71,7 +67,7 @@ function storePath(env: ConnectorEnv): string {
 
 async function loadServers(file: string): Promise<ExternalMcpServerConfig[]> {
   const parsed = await readPrivateJson(file);
-  return parsed ? store.parse(parsed).servers : [];
+  return parsed ? store.parse(parsed.data).servers : [];
 }
 
 export function readServers(env: ConnectorEnv): Promise<ExternalMcpServerConfig[]> {

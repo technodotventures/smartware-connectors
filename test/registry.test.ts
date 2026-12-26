@@ -1,7 +1,18 @@
 import { expect, test } from 'bun:test';
-import { getIntegration, integrationPublicStatus, listIntegrations, registerIntegration } from '../src/index.js';
+import { getIntegration, integrationPublicStatus, listIntegrations, registerIntegration, registerTokenEndpoint } from '../src/index.js';
 
 const builtins = listIntegrations();
+
+test('a refresh-only connection needs a usable endpoint before becoming active', () => {
+  const def = { id: crypto.randomUUID(), name: 'Custom', authType: 'oauth', availability: 'ready' } as const;
+  const config = { client_id: 'client', client_secret: 'secret', refresh_token: 'refresh', expires_at: 1 };
+  for (const url of ['file:///tmp/token', 'https://test:secret@example.org', 'https://example.org/#']) {
+    expect(() => registerTokenEndpoint(def.id, url)).toThrow('HTTP token endpoint');
+  }
+  expect(integrationPublicStatus(def, config).status).toBe('configured');
+  registerTokenEndpoint(def.id, 'https://example.org/token');
+  expect(integrationPublicStatus(def, config).status).toBe('active');
+});
 
 test('instance URLs cannot hide the provider path inside a query or fragment', () => {
   const salesforce = getIntegration('salesforce')!.testUrl;

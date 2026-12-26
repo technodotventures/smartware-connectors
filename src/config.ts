@@ -21,3 +21,30 @@ export function tokenExpiry(value: unknown): number {
   const ms = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
   return typeof ms === 'number' && Number.isSafeInteger(ms) ? ms : NaN;
 }
+
+const tokenEndpoints = new Map<string, string>();
+
+export function isHttpEndpoint(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.href.includes('#');
+}
+
+/** Override the registry endpoint or supply one for a service without a definition. */
+export function registerTokenEndpoint(serviceId: string, tokenUrl: string): void {
+  if (!isHttpEndpoint(tokenUrl)) {
+    throw new TypeError('Expected an HTTP token endpoint without credentials or a fragment');
+  }
+  tokenEndpoints.set(serviceId, tokenUrl);
+}
+
+export function oauthCredentials(serviceId: string, config: Record<string, unknown>, tokenUrl?: string) {
+  const clientId = credential(config.client_id);
+  const clientSecret = credential(config.client_secret);
+  const refreshToken = credential(config.refresh_token);
+  const redirect = serviceId === 'gitlab' ? credential(config.redirect_uri) : undefined;
+  const url = tokenEndpoints.get(serviceId) ?? tokenUrl;
+  const configured = Boolean(clientId && clientSecret);
+  const refreshable = Boolean(configured && refreshToken && url && (serviceId !== 'gitlab' || redirect));
+  return { clientId, clientSecret, refreshToken, redirect, url, configured, refreshable };
+}

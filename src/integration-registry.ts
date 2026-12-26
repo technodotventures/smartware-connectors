@@ -1,4 +1,4 @@
-import { credential, tokenExpiry } from './config.js';
+import { credential, oauthCredentials, tokenExpiry } from './config.js';
 
 export type AuthType = 'oauth' | 'api_key' | 'local' | 'builtin';
 export type IntegrationAvailability = 'ready' | 'config_only' | 'coming_soon';
@@ -422,10 +422,8 @@ export function integrationPublicStatus(
     return { status: active ? 'active' : 'disconnected' };
   }
 
-  const configured = Boolean(credential(config.client_id) && credential(config.client_secret));
+  const { configured, refreshable } = oauthCredentials(def.id, config, def.oauth?.tokenUrl);
   const valid = tokenExpiry(config.expires_at) > Date.now();
-  const refreshable = configured && credential(config.refresh_token) &&
-    (def.id !== 'gitlab' || credential(config.redirect_uri));
   const connected = Boolean((valid && credential(config.access_token)) || refreshable);
   const grantedScope = typeof config.granted_scope === 'string' ? config.granted_scope : undefined;
   const granted = new Set(grantedScope?.split(/[\s,]+/));

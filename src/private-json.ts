@@ -38,15 +38,17 @@ export async function checkDirectory(file: string): Promise<void> {
   }
 }
 
-export async function readPrivateJson(file: string): Promise<Record<string, unknown> | undefined> {
+export async function readPrivateJson(file: string) {
   await checkDirectory(file);
   try {
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-      if (!(await handle.stat()).isFile()) throw new Error(`Expected a regular file at ${file}`);
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile()) throw new Error(`Expected a regular file at ${file}`);
       const data: unknown = JSON.parse(await handle.readFile('utf8'));
       if (!isRecord(data)) throw new Error(`Expected a JSON object at ${file}`);
-      return data;
+      // Atomic replacement starts a new revision even when the JSON is identical.
+      return { data, device: stat.dev, inode: stat.ino, changed: stat.ctimeNs };
     } finally {
       await handle.close();
     }

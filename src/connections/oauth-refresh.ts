@@ -1,13 +1,13 @@
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { type ConnectorEnv, credential, tokenExpiry } from '../config.js';
+import { type ConnectorEnv, credential, oauthCredentials, tokenExpiry } from '../config.js';
 import { integrationConfigPath } from '../integration-config.js';
 import { getIntegration } from '../integration-registry.js';
 import { isRecord, readPrivateJson, withFileLock, writePrivateJson } from '../private-json.js';
 
 const REFRESH_SKEW_MS = 60_000;
-const endpointOverrides = new Map<string, string>();
-const refreshing = new Map<string, { config: Record<string, unknown>; request: Promise<string> }>();
+type TokenSource = NonNullable<Awaited<ReturnType<typeof tokenSource>>>;
+const refreshing = new Map<string, { source: TokenSource; request: Promise<string> }>();
 
 export class TokenRefreshError extends Error {
   constructor(message: string, readonly status?: number, options?: ErrorOptions) {
@@ -16,75 +16,74 @@ export class TokenRefreshError extends Error {
   }
 }
 
-/** Override the registry endpoint or supply one for a service without a definition. */
-export function registerTokenEndpoint(serviceId: string, tokenUrl: string): void {
-  endpointOverrides.set(serviceId, tokenUrl);
+async function tokenSource(file: string, serviceId: string) {
+  const snapshot = await readPrivateJson(file);
+  if (!snapshot) return;
+  const oauth = getIntegration(serviceId, snapshot.data)?.oauth;
+  return {
+    snapshot,
+    credentials: oauthCredentials(serviceId, snapshot.data, oauth?.tokenUrl),
+    json: oauth?.tokenRequestFormat === 'json',
+    basic: oauth?.tokenClientAuth === 'basic',
+  };
 }
 
 export async function getFreshAccessToken(env: ConnectorEnv, serviceId: string): Promise<string> {
   const file = resolve(integrationConfigPath(env, serviceId));
-  // Compare credentials under the writer lock, but never hold it across a network request.
+  // Share only requests for the same file revision and endpoint. Never lock across a network call.
   const entry = await withFileLock(file, async () => {
-    const config = await readPrivateJson(file) ?? {};
+    const source = await tokenSource(file, serviceId);
+    if (!source) throw missingCredentials(serviceId);
+    const config = source.snapshot.data;
+    const token = credential(config.access_token);
+    const lifetime = tokenExpiry(config.expires_in);
+    // Limit the early refresh window to 10% of a short-lived token's lifetime.
+    const skew = lifetime > 0 ? Math.min(REFRESH_SKEW_MS, lifetime * 100) : REFRESH_SKEW_MS;
+    if (token && tokenExpiry(config.expires_at) > Date.now() + (source.credentials.refreshable ? skew : 0)) {
+      return { request: token };
+    }
     const active = refreshing.get(file);
-    if (active && isDeepStrictEqual(active.config, config)) return active;
+    if (active && isDeepStrictEqual(active.source, source)) return active;
 
-    const request = loadToken(file, serviceId, config).finally(() => {
+    const request = refreshAndStore(file, serviceId, source).finally(() => {
       if (refreshing.get(file)?.request === request) refreshing.delete(file);
     });
-    const next = { config, request };
+    const next = { source, request };
     refreshing.set(file, next);
     return next;
   });
   return entry.request;
 }
 
-async function loadToken(file: string, serviceId: string, config: Record<string, unknown>): Promise<string> {
-  const accessToken = credential(config.access_token);
-  const refreshToken = credential(config.refresh_token);
-  const clientId = credential(config.client_id);
-  const clientSecret = credential(config.client_secret);
-  const expiresAt = tokenExpiry(config.expires_at);
-  // Avoid immediately refreshing a newly issued token with a lifetime under a minute.
-  const lifetime = tokenExpiry(config.expires_in);
-  const skew = lifetime > 0 ? Math.min(REFRESH_SKEW_MS, lifetime * 100) : REFRESH_SKEW_MS;
-  const canRefresh = refreshToken && clientId && clientSecret &&
-    (serviceId !== 'gitlab' || credential(config.redirect_uri)) &&
-    (endpointOverrides.has(serviceId) || getIntegration(serviceId)?.oauth?.tokenUrl);
-  if (accessToken && expiresAt > Date.now() + (canRefresh ? skew : 0)) return accessToken;
-
-  if (!refreshToken) throw new TokenRefreshError(`No usable credentials for ${serviceId}. Reconnect the integration.`);
-  if (!clientId || !clientSecret) throw new TokenRefreshError(`Missing client credentials for ${serviceId}`);
-
-  const updates = await refresh(serviceId, config, clientId, clientSecret, refreshToken);
-  await withFileLock(file, async () => {
-    if (refreshing.get(file)?.config !== config || !isDeepStrictEqual(config, await readPrivateJson(file))) {
-      throw new TokenRefreshError(`Stored credentials changed while refreshing ${serviceId}`);
+async function refreshAndStore(file: string, serviceId: string, source: TokenSource) {
+  const updates = await refresh(serviceId, source);
+  return withFileLock(file, async () => {
+    if (refreshing.get(file)?.source !== source || !isDeepStrictEqual(source, await tokenSource(file, serviceId))) {
+      throw new TokenRefreshError(`Stored credentials or endpoint changed while refreshing ${serviceId}`);
     }
-    await writePrivateJson(file, { ...config, ...updates }, true);
+    await writePrivateJson(file, { ...source.snapshot.data, ...updates }, true);
+    return updates.access_token;
   });
-  return updates.access_token;
 }
 
-async function refresh(
-  serviceId: string, config: Record<string, unknown>, clientId: string, clientSecret: string, refreshToken: string,
-) {
-  const oauth = getIntegration(serviceId, config)?.oauth;
-  const url = endpointOverrides.get(serviceId) ?? oauth?.tokenUrl;
+function missingCredentials(serviceId: string) {
+  return new TokenRefreshError(`No usable credentials for ${serviceId}. Reconnect the integration.`);
+}
+
+async function refresh(serviceId: string, { credentials, json, basic }: TokenSource) {
+  const { clientId, clientSecret, refreshToken, url, redirect } = credentials;
+  if (!refreshToken) throw missingCredentials(serviceId);
+  if (!clientId || !clientSecret) throw new TokenRefreshError(`Missing client credentials for ${serviceId}`);
   if (!url) throw new TokenRefreshError(`No token refresh endpoint known for ${serviceId}`);
+  if (serviceId === 'gitlab' && !redirect) throw new TokenRefreshError('GitLab refresh requires the original redirect_uri');
 
   const body: Record<string, string> = { grant_type: 'refresh_token', refresh_token: refreshToken };
-  if (serviceId === 'gitlab') {
-    const redirect = credential(config.redirect_uri);
-    if (!redirect) throw new TokenRefreshError('GitLab refresh requires the original redirect_uri');
-    body.redirect_uri = redirect;
-  }
-  const json = oauth?.tokenRequestFormat === 'json';
+  if (redirect) body.redirect_uri = redirect;
   const headers: Record<string, string> = {
     'Content-Type': json ? 'application/json' : 'application/x-www-form-urlencoded',
     Accept: 'application/json',
   };
-  if (oauth?.tokenClientAuth === 'basic') {
+  if (basic) {
     headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
   } else {
     body.client_id = clientId;
