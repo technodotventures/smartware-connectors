@@ -37,7 +37,7 @@ test('concurrent store mutations, partial edits and destination changes keep cre
 
 test('reject invalid or damaged server data without overwriting it', async () => {
   using env = environment();
-  for (const url of ['file:///tmp/test', 'http://user:secret@example.org', 'invalid']) {
+  for (const url of ['file:///tmp/test', 'http://user:secret@example.org', 'https://example.org/#', 'invalid']) {
     await expect(upsertExternalMcpServer(env, { ...http, url })).rejects.toThrow();
   }
   await expect(upsertExternalMcpServer(env, { ...http, url: 'https://example.com', timeout_ms: 0 })).rejects.toThrow();

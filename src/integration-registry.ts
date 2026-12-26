@@ -67,7 +67,7 @@ function googleOAuth(scope: string): IntegrationOAuth {
 
 function instanceBase(value: string): string {
   const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+  if (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(url.href)) {
     throw new Error('Expected an HTTPS instance URL without credentials, query or fragment');
   }
   return url.href.replace(/\/+$/, '');

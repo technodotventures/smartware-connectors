@@ -3,6 +3,17 @@ import { getIntegration, integrationPublicStatus, listIntegrations, registerInte
 
 const builtins = listIntegrations();
 
+test('instance URLs cannot hide the provider path inside a query or fragment', () => {
+  const salesforce = getIntegration('salesforce')!.testUrl;
+  if (typeof salesforce !== 'function') throw new Error('Expected a Salesforce instance URL builder');
+  for (const suffix of ['?', '#', '?query', '#fragment']) {
+    const url = 'https://example.org/service/' + suffix;
+    expect(() => getIntegration('gitlab', { gitlab_url: url })).toThrow('query or fragment');
+    expect(() => salesforce({ instance_url: url })).toThrow('query or fragment');
+  }
+  expect(salesforce({ instance_url: 'https://example.org/' })).toBe('https://example.org/services/oauth2/userinfo');
+});
+
 test('connection tests require a credential and use the provider’s authorization scheme', () => {
   for (const integration of builtins) {
     if (!integration.testHeaders) continue;

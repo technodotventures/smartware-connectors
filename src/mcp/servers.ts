@@ -39,7 +39,7 @@ const server = z.object({
   url: z.string().trim().refine(value => {
     if (!URL.canParse(value)) return false;
     const url = new URL(value);
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.hash;
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.href.includes('#');
   }, 'Use headers for credentials and omit URL fragments').optional(),
   headers: headers.optional(),
   allowed_tools: z.array(name).optional(),
