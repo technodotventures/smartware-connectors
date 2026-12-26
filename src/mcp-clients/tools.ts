@@ -44,6 +44,7 @@ async function withClient<T>(
   providerId: string,
   fn: (client: Client) => Promise<T>,
 ): Promise<T> {
+  env = { ...env };
   if (!env.mcpClientEnabled) {
     throw new McpClientError('MCP client backend is disabled (set mcpClientEnabled=true)');
   }
@@ -54,8 +55,8 @@ async function withClient<T>(
     throw new McpClientError(`No MCP provider registered for id: ${providerId}`);
   }
 
-  const accessToken = await getFreshAccessToken(env, provider.id);
   const url = await ensureContainerRunning(env, provider, index);
+  const accessToken = await getFreshAccessToken(env, provider.id);
   const authDataB64 = Buffer.from(JSON.stringify({ access_token: accessToken })).toString('base64');
 
   return withMcpClient(httpTransport(url, { 'x-auth-data': authDataB64 }), 30_000, fn);

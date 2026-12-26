@@ -22,6 +22,7 @@ export interface PrewarmResult {
 }
 
 export async function prewarmProviders(env: ConnectorEnv, providerIds?: string[]): Promise<PrewarmResult> {
+  env = { ...env };
   const result: PrewarmResult = { warmed: [], errors: [], skipped: [] };
   if (!env.mcpClientEnabled) return { ...result, skipped: [{ id: '*', reason: 'mcp_disabled' }] };
   const providers = listMcpProviders();
@@ -43,6 +44,7 @@ export async function prewarmProviders(env: ConnectorEnv, providerIds?: string[]
 }
 
 export async function getMcpHealth(env: ConnectorEnv): Promise<McpBackendHealth> {
+  env = { ...env };
   const health: McpBackendHealth = {
     mcp_enabled: env.mcpClientEnabled,
     docker_reachable: false,

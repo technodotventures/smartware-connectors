@@ -5,6 +5,8 @@ export interface McpProviderDef {
   image: string;
   /** Content digest. Custom providers without a pin use the latest tag. */
   digest?: string;
+  /** Docker platform for single-architecture images. */
+  platform?: string;
   containerPort: number;
   mcpPath: string;
 }
@@ -23,7 +25,7 @@ const providers = new Map<string, McpProviderDef>();
 for (const [id, digest] of Object.entries(digests)) {
   registerMcpProvider({
     id, image: `ghcr.io/klavis-ai/${id}-mcp-server`, digest: `sha256:${digest}`,
-    containerPort: 5000, mcpPath: '/mcp/',
+    platform: 'linux/amd64', containerPort: 5000, mcpPath: '/mcp/',
   });
 }
 
@@ -40,9 +42,12 @@ export function getMcpProvider(id: string): McpProviderDef | undefined {
 }
 
 export function validateProvider(def: McpProviderDef): void {
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(def.id)) throw new Error('Invalid MCP provider id');
-  if (!/^(?:[a-z0-9.-]+:[0-9]+\/)?[a-z0-9][a-z0-9._/-]*$/.test(def.image)) {
+  if (typeof def.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(def.id)) throw new Error('Invalid MCP provider id');
+  if (typeof def.image !== 'string' || !/^(?:[a-z0-9.-]+:[0-9]+\/)?[a-z0-9][a-z0-9._/-]*$/.test(def.image)) {
     throw new Error('Expected a Docker image repository without a tag or digest');
+  }
+  if (def.platform !== undefined && !/^[a-z0-9]+\/[a-z0-9_]+(?:\/[a-z0-9.]+)?$/.test(def.platform)) {
+    throw new Error('Invalid Docker platform');
   }
   if (def.digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(def.digest)) throw new Error('Invalid image digest');
   if (!Number.isInteger(def.containerPort) || def.containerPort < 1 || def.containerPort > 65535) {

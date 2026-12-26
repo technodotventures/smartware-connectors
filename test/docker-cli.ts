@@ -19,7 +19,7 @@ if (import.meta.main) {
   };
 
   switch (operation) {
-    case 'run': {
+    case 'create': {
       if (existsSync(file)) fail('Duplicate container');
       const [address, port, target] = flag('-p').split(':');
       const [label, value] = flag('--label').split('=');
@@ -34,6 +34,10 @@ if (import.meta.main) {
       console.log(container.Id);
       break;
     }
+    case 'start':
+      if (args[0] !== 'test-id' || !existsSync(file)) fail('Unknown container');
+      if (existsSync(`${command}.bind-failure`)) fail('Port is occupied');
+      break;
     case 'container':
       if (!existsSync(file)) fail('Error: No such container');
       console.log(readFileSync(file, 'utf8'));

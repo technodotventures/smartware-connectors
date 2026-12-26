@@ -36,19 +36,22 @@ async function inspect(env: ConnectorEnv, name: string): Promise<Container | und
   return container;
 }
 
-async function waitReady(url: string): Promise<void> {
+async function waitReady(url: string, signal: AbortSignal): Promise<void> {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
+    signal.throwIfAborted();
     try {
       const response = await fetch(url, {
         redirect: 'manual',
-        signal: AbortSignal.timeout(Math.max(1, Math.min(2_000, deadline - Date.now()))),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.min(2_000, deadline - Date.now())))]),
       });
       await response.body?.cancel();
+      signal.throwIfAborted();
       // Streamable HTTP may require authentication, POST or an event-stream Accept header.
       if (response.ok || [400, 401, 403, 405, 406, 415].includes(response.status)) return;
       if (response.status < 500) throw new DockerRuntimeError(`MCP endpoint ${url} returned HTTP ${response.status}`);
     } catch (error) {
+      signal.throwIfAborted();
       if (error instanceof DockerRuntimeError) throw error;
     }
     await sleep(250);
@@ -60,13 +63,17 @@ interface Managed {
   scope: string;
   provider: McpProviderDef;
   port?: number;
+  abort?: AbortController;
+  needsCleanup?: boolean;
   starting?: Promise<string>;
   stopping?: Promise<void>;
 }
 
 const managed = new Map<string, Managed>();
+const closing = new Map<string, Promise<void>>();
 
-async function start(env: ConnectorEnv, provider: McpProviderDef, port: number): Promise<string> {
+async function start(env: ConnectorEnv, entry: Managed, port: number, signal: AbortSignal): Promise<string> {
+  const { provider } = entry;
   const name = containerName(env, provider.id);
   const ref = imageRef(provider);
   const url = `http://127.0.0.1:${port}${provider.mcpPath}`;
@@ -77,26 +84,35 @@ async function start(env: ConnectorEnv, provider: McpProviderDef, port: number):
   }
 
   const existing = await inspect(env, name);
+  signal.throwIfAborted();
   if (existing) {
     if (matches(existing)) {
-      await waitReady(url);
+      await waitReady(url, signal);
       return url;
     }
     await docker(env, ['rm', '-f', existing.Id]);
   }
 
   const id = await docker(env, [
-    'run', '-d', '--name', name, '--label', `${OWNER_LABEL}=${scope(env)}`,
+    'create', '--quiet', '--name', name, '--label', `${OWNER_LABEL}=${scope(env)}`,
+    ...(provider.platform ? ['--platform', provider.platform] : []),
     '--restart', 'unless-stopped', '-p', `127.0.0.1:${port}:${provider.containerPort}`,
     '-e', 'SKIP_OAUTH=true', ref,
   ], 120_000);
   try {
+    signal.throwIfAborted();
+    await docker(env, ['start', id], 30_000);
     const created = await inspect(env, id);
     if (!created || !matches(created)) throw new DockerRuntimeError(`Unexpected image or port binding for ${name}`);
-    await waitReady(url);
+    await waitReady(url, signal);
     return url;
   } catch (error) {
-    await docker(env, ['rm', '-f', id]);
+    try {
+      await docker(env, ['rm', '-f', id]);
+    } catch (cleanup) {
+      entry.needsCleanup = true;
+      throw new DockerRuntimeError(`Startup and cleanup failed for ${name}`, new AggregateError([error, cleanup]));
+    }
     throw error;
   }
 }
@@ -104,44 +120,51 @@ async function start(env: ConnectorEnv, provider: McpProviderDef, port: number):
 export async function ensureContainerRunning(
   env: ConnectorEnv, provider: McpProviderDef, providerIndex: number,
 ): Promise<string> {
+  env = { ...env };
+  provider = { ...provider };
   if (!env.mcpClientEnabled) throw new DockerRuntimeError('MCP client backend is disabled');
   validateProvider(provider);
+  if (closing.has(scope(env))) throw new DockerRuntimeError('MCP backend is shutting down');
   const port = env.mcpPortBase + providerIndex;
-  if (!Number.isInteger(providerIndex) || providerIndex < 0 || !Number.isInteger(port) || port < 1 || port > 65535) {
+  if (env.mcpPortBase < 1 || !Number.isInteger(providerIndex) || providerIndex < 0 || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new DockerRuntimeError('Invalid MCP host port');
   }
   const name = containerName(env, provider.id);
   const previous = managed.get(name);
-  if (previous?.stopping) {
-    await previous.stopping;
-    return ensureContainerRunning(env, provider, providerIndex);
-  }
+  if (previous?.stopping) throw new DockerRuntimeError(`Container ${name} is stopping`);
   if (previous?.starting) {
-    if (previous.port !== port || imageRef(previous.provider) !== imageRef(provider) ||
+    if (previous.port !== port || previous.provider.platform !== provider.platform || imageRef(previous.provider) !== imageRef(provider) ||
         previous.provider.mcpPath !== provider.mcpPath || previous.provider.containerPort !== provider.containerPort) {
       throw new DockerRuntimeError(`Conflicting start for ${name}`);
     }
     return previous.starting;
   }
-  const starting = start(env, provider, port);
-  const entry: Managed = { provider, scope: scope(env), port, starting };
+  const abort = new AbortController();
+  const entry: Managed = { provider, scope: scope(env), port, abort };
+  const starting = start(env, entry, port, abort.signal);
+  entry.starting = starting;
   managed.set(name, entry);
   try {
     return await starting;
   } catch (error) {
-    if (previous && !entry.stopping) managed.set(name, previous);
-    else if (!entry.stopping) managed.delete(name);
+    if (!entry.stopping && !entry.needsCleanup) {
+      if (previous) managed.set(name, previous);
+      else managed.delete(name);
+    }
     throw error;
   } finally {
     delete entry.starting;
+    delete entry.abort;
   }
 }
 
 export async function stopContainer(env: ConnectorEnv, provider: McpProviderDef): Promise<void> {
+  env = { ...env };
   const name = containerName(env, provider.id);
   const entry = managed.get(name) ?? { provider, scope: scope(env) };
   if (entry.stopping) return entry.stopping;
   managed.set(name, entry);
+  entry.abort?.abort(new DockerRuntimeError(`Startup cancelled for ${name}`));
   entry.stopping = (async () => {
     await entry.starting?.catch(() => undefined);
     const container = await inspect(env, name);
@@ -157,6 +180,18 @@ export async function stopContainer(env: ConnectorEnv, provider: McpProviderDef)
 
 export async function shutdownMcpClients(env: ConnectorEnv): Promise<void> {
   const key = scope(env);
+  const current = closing.get(key);
+  if (current) return current;
+  const shutdown = stopAll(env, key);
+  closing.set(key, shutdown);
+  try {
+    await shutdown;
+  } finally {
+    closing.delete(key);
+  }
+}
+
+async function stopAll(env: ConnectorEnv, key: string): Promise<void> {
   const targets = [...managed.values()].filter(entry => entry.scope === key);
   const results = await Promise.allSettled(targets.map(entry => stopContainer(env, entry.provider)));
   const errors: unknown[] = [];

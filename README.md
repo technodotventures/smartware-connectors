@@ -77,7 +77,7 @@ export const shutdown = () => shutdownMcpClients(env);
 
 ### Docker providers
 
-Google Drive, Google Calendar, Gmail, GitHub, Slack, Notion and Linear use digest-pinned images. [Klavis has retired its integration project](https://github.com/Klavis-AI/klavis). Hosts can replace any image or add a GitLab adapter with `registerMcpProvider()`. The adapter must accept a base64-encoded JSON object containing `access_token` in the `x-auth-data` header.
+Google Drive, Google Calendar, Gmail, GitHub, Slack, Notion and Linear use digest-pinned Linux AMD64 images. On ARM hosts, the Docker engine needs AMD64 emulation. [Klavis has retired its integration project](https://github.com/Klavis-AI/klavis). Hosts can replace any image or add a GitLab adapter with `registerMcpProvider()`. The adapter must accept a base64-encoded JSON object containing `access_token` in the `x-auth-data` header.
 
 ```ts
 import { registerMcpProvider } from '@technodotventures/smartware-connectors/mcp-clients';
