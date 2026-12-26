@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
-  deleteIntegrationConfig, getFreshAccessToken, readIntegrationConfig, registerIntegration,
+  deleteIntegrationConfig, getFreshAccessToken, getIntegration, readIntegrationConfig, registerIntegration,
   registerTokenEndpoint, TokenRefreshError, writeIntegrationConfig,
 } from '../src/index.js';
 import { environment } from './environment.js';
@@ -100,4 +100,30 @@ test('access-only tokens work until expiry and missing credentials fail predicta
   expect(await getFreshAccessToken(env, 'test')).toBe('usable');
   await writeIntegrationConfig(env, 'test', { access_token: 'expired', expires_at: 1 });
   await expect(getFreshAccessToken(env, 'test')).rejects.toBeInstanceOf(TokenRefreshError);
+});
+
+test('GitLab uses the configured instance consistently and includes the original redirect URI', async () => {
+  using env = environment();
+  const config = { ...credentials, gitlab_url: 'https://git.example.org/team/' };
+  const def = getIntegration('gitlab', config);
+  expect(def?.oauth?.authorizeUrl).toBe('https://git.example.org/team/oauth/authorize');
+  expect(def?.oauth?.tokenUrl).toBe('https://git.example.org/team/oauth/token');
+  expect(def?.testUrl).toBe('https://git.example.org/team/api/v4/user');
+  expect(getIntegration('gitlab')?.oauth?.tokenUrl).toBe('https://gitlab.com/oauth/token');
+  expect(() => getIntegration('gitlab', { gitlab_url: 'http://insecure.example.org' })).toThrow('HTTPS');
+  const redirects: (string | null)[] = [];
+  using server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(request) {
+      redirects.push(new URLSearchParams(await request.text()).get('redirect_uri'));
+      return Response.json({ access_token: 'fresh' });
+    },
+  });
+  registerTokenEndpoint('gitlab', server.url.href);
+  await writeIntegrationConfig(env, 'gitlab', config);
+  await expect(getFreshAccessToken(env, 'gitlab')).rejects.toThrow('redirect_uri');
+  const redirect = 'https://app.example.org/callback';
+  await writeIntegrationConfig(env, 'gitlab', { ...config, redirect_uri: redirect });
+  expect(await getFreshAccessToken(env, 'gitlab')).toBe('fresh');
+  expect(redirects).toEqual([redirect]);
 });

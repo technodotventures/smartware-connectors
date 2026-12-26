@@ -63,6 +63,14 @@ function googleOAuth(scope: string): IntegrationOAuth {
   };
 }
 
+function instanceBase(value: string): string {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new Error('Expected an HTTPS instance URL without credentials, query or fragment');
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
 const googleFields = [
   { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
   { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
@@ -351,7 +359,7 @@ const defaults: IntegrationDef[] = [
       { key: 'client_id', label: 'Consumer key', placeholder: 'Salesforce connected app consumer key' },
       { key: 'client_secret', label: 'Consumer secret', placeholder: 'Salesforce connected app consumer secret', secret: true },
     ],
-    testUrl: (c) => c.instance_url ? `${c.instance_url.replace(/\/$/, '')}/services/oauth2/userinfo` : undefined,
+    testUrl: (c) => c.instance_url ? `${instanceBase(c.instance_url)}/services/oauth2/userinfo` : undefined,
     testHeaders: authHeaders('access_token'),
   },
   {
@@ -383,9 +391,18 @@ export function listIntegrations(): IntegrationDef[] {
   return Array.from(integrations.values(), copyIntegration);
 }
 
-export function getIntegration(id: string): IntegrationDef | undefined {
+export function getIntegration(id: string, config?: Record<string, unknown>): IntegrationDef | undefined {
   const def = integrations.get(id);
-  return def && copyIntegration(def);
+  if (!def) return undefined;
+  const copy = copyIntegration(def);
+  if (id === 'gitlab' && copy.oauth && config?.gitlab_url) {
+    if (typeof config.gitlab_url !== 'string') throw new Error('Invalid GitLab instance URL');
+    const base = instanceBase(config.gitlab_url);
+    copy.oauth.authorizeUrl = `${base}/oauth/authorize`;
+    copy.oauth.tokenUrl = `${base}/oauth/token`;
+    copy.testUrl = `${base}/api/v4/user`;
+  }
+  return copy;
 }
 
 export function registerIntegration(def: IntegrationDef): void {

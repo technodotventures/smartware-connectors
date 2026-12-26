@@ -51,7 +51,7 @@ async function loadToken(env: ConnectorEnv, serviceId: string, file: string): Pr
   if (!refreshToken) throw new TokenRefreshError(`No usable credentials for ${serviceId}. Reconnect the integration.`);
   if (!clientId || !clientSecret) throw new TokenRefreshError(`Missing client credentials for ${serviceId}`);
 
-  const updates = await refresh(serviceId, clientId, clientSecret, refreshToken);
+  const updates = await refresh(serviceId, config, clientId, clientSecret, refreshToken);
   await withFileLock(file, async () => {
     if (!isDeepStrictEqual(config, await readIntegrationConfig(env, serviceId))) {
       throw new TokenRefreshError(`Credentials for ${serviceId} changed during refresh`);
@@ -61,12 +61,19 @@ async function loadToken(env: ConnectorEnv, serviceId: string, file: string): Pr
   return updates.access_token;
 }
 
-async function refresh(serviceId: string, clientId: string, clientSecret: string, refreshToken: string) {
-  const oauth = getIntegration(serviceId)?.oauth;
+async function refresh(
+  serviceId: string, config: Record<string, unknown>, clientId: string, clientSecret: string, refreshToken: string,
+) {
+  const oauth = getIntegration(serviceId, config)?.oauth;
   const url = endpointOverrides.get(serviceId) ?? oauth?.tokenUrl;
   if (!url) throw new TokenRefreshError(`No token refresh endpoint known for ${serviceId}`);
 
   const body: Record<string, string> = { grant_type: 'refresh_token', refresh_token: refreshToken };
+  if (serviceId === 'gitlab') {
+    const redirect = token(config.redirect_uri);
+    if (!redirect) throw new TokenRefreshError('GitLab refresh requires the original redirect_uri');
+    body.redirect_uri = redirect;
+  }
   const json = oauth?.tokenRequestFormat === 'json';
   const headers: Record<string, string> = {
     'Content-Type': json ? 'application/json' : 'application/x-www-form-urlencoded',
@@ -98,14 +105,20 @@ async function refresh(serviceId: string, clientId: string, clientSecret: string
   if (!response.ok || !isRecord(payload) || payload.error || payload.ok === false || !accessToken) {
     throw new TokenRefreshError(`Failed to refresh ${serviceId} token (HTTP ${response.status})`, response.status);
   }
-  const lifetime = payload.expires_in == null ? undefined : Number(payload.expires_in);
-  if (lifetime !== undefined && (!Number.isSafeInteger(lifetime) || lifetime <= 0)) {
-    throw new TokenRefreshError(`Invalid token lifetime for ${serviceId}`, response.status);
+  const lifetime = payload.expires_in;
+  let expiresAt: number | undefined;
+  if (lifetime != null) {
+    const seconds = typeof lifetime === 'string' && /^\d+$/.test(lifetime) ? Number(lifetime) : lifetime;
+    if (typeof seconds !== 'number' || !Number.isSafeInteger(seconds) || seconds <= 0 ||
+        !Number.isSafeInteger(Date.now() + seconds * 1000)) {
+      throw new TokenRefreshError(`Invalid token lifetime for ${serviceId}`, response.status);
+    }
+    expiresAt = Date.now() + seconds * 1000;
   }
   return {
     access_token: accessToken,
     refresh_token: token(payload.refresh_token) ?? refreshToken,
-    expires_at: lifetime === undefined ? undefined : Date.now() + lifetime * 1000,
+    expires_at: expiresAt,
     ...(typeof payload.scope === 'string' && { granted_scope: payload.scope }),
   };
 }
