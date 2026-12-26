@@ -3,6 +3,16 @@ import { getIntegration, integrationPublicStatus, listIntegrations, registerInte
 
 const builtins = listIntegrations();
 
+test('registration rejects invalid storage ids and token endpoints before replacing a working definition', () => {
+  const github = getIntegration('github')!;
+  expect(() => registerIntegration({ ...github, id: '../invalid' })).toThrow('integration id');
+  expect(() => registerTokenEndpoint('', github.oauth!.tokenUrl)).toThrow('integration id');
+  expect(() => registerIntegration({
+    ...github, oauth: { ...github.oauth!, tokenUrl: 'file:///tmp/token' },
+  })).toThrow('HTTP token endpoint');
+  expect(getIntegration('github')).toEqual(github);
+});
+
 test('a refresh-only connection needs a usable endpoint before becoming active', () => {
   const def = { id: crypto.randomUUID(), name: 'Custom', authType: 'oauth', availability: 'ready' } as const;
   const config = { client_id: 'client', client_secret: 'secret', refresh_token: 'refresh', expires_at: 1 };

@@ -1,10 +1,10 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type ConnectorEnv, tokenExpiry } from './config.js';
+import { type ConnectorEnv, tokenExpiry, validateIntegrationId } from './config.js';
 import { checkDirectory, isRecord, readPrivateJson, withFileLock, writePrivateJson } from './private-json.js';
 
 export function integrationConfigPath(env: ConnectorEnv, serviceId: string): string {
-  if (typeof serviceId !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$/.test(serviceId)) throw new Error('Invalid integration id');
+  validateIntegrationId(serviceId);
   return join(env.dataDir, 'integrations', `${serviceId}.json`);
 }
 

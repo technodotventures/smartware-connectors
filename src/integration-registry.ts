@@ -1,4 +1,4 @@
-import { credential, oauthCredentials, tokenExpiry } from './config.js';
+import { credential, oauthCredentials, tokenExpiry, validateIntegrationId, validateTokenEndpoint } from './config.js';
 
 export type AuthType = 'oauth' | 'api_key' | 'local' | 'builtin';
 export type IntegrationAvailability = 'ready' | 'config_only' | 'coming_soon';
@@ -73,81 +73,75 @@ function instanceBase(value: string): string {
   return url.href.replace(/\/+$/, '');
 }
 
-const googleFields = [
-  { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
-  { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
-];
+function clientFields(provider: string): IntegrationField[] {
+  return [
+    { key: 'client_id', label: 'Client ID', placeholder: `${provider} client ID` },
+    { key: 'client_secret', label: 'Client secret', placeholder: `${provider} client secret`, secret: true },
+  ];
+}
 
-const defaults: IntegrationDef[] = [
+function apiKeyFields(label: string, placeholder: string): IntegrationField[] {
+  return [{ key: 'api_key', label, placeholder, secret: true }];
+}
+
+const defaults: Omit<IntegrationDef, 'availability'>[] = [
   {
-    id: 'coffee', name: 'Coffee', authType: 'builtin', availability: 'ready',
+    id: 'coffee', name: 'Coffee', authType: 'builtin',
     testingNote: 'Ready for Coffee pairing, meeting sync, brief generation, and capture.',
   },
 
   {
-    id: 'local-folders', name: 'Import documents', authType: 'local', availability: 'ready',
+    id: 'local-folders', name: 'Import documents', authType: 'local',
     testingNote: 'Ready for files, local folders, Obsidian vaults, and extracted Notion exports.',
     products: ['Files', 'Obsidian', 'Notion', 'Evernote', 'Apple Notes', 'ChatGPT', 'Claude'],
   },
 
   {
     id: 'google-drive', name: 'Google Drive', authType: 'oauth',
-    availability: 'ready',
     testingNote: 'Ready for picker-based folder selection and folder-scoped import.',
     oauth: googleOAuth('drive.file'),
     fields: [
-      ...googleFields,
+      ...clientFields('Google OAuth'),
       { key: 'picker_api_key', label: 'Picker API Key', placeholder: 'Google Cloud API Key (Picker)' },
       { key: 'picker_app_id', label: 'Picker App ID', placeholder: 'GCP project number' },
     ],
   },
   {
     id: 'google-calendar', name: 'Google Calendar', authType: 'oauth',
-    availability: 'ready',
     testingNote: 'Connect to import events, meeting context, and scheduling data.',
     oauth: googleOAuth('calendar.readonly'),
-    fields: googleFields,
+    fields: clientFields('Google OAuth'),
   },
   {
     id: 'gmail', name: 'Email', authType: 'oauth',
-    availability: 'ready',
     testingNote: 'Import Gmail messages and conversation threads.',
     oauth: googleOAuth('gmail.readonly'),
-    fields: googleFields,
+    fields: clientFields('Google OAuth'),
   },
   {
     id: 'github', name: 'GitHub', authType: 'oauth',
-    availability: 'ready',
     testingNote: 'Repos, issues, pull requests, and release notes. Connect to sync activity with signal-based priority filtering.',
     oauth: {
       authorizeUrl: 'https://github.com/login/oauth/authorize',
       tokenUrl: 'https://github.com/login/oauth/access_token',
       scopes: ['repo', 'read:org'],
     },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'GitHub OAuth App Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'GitHub OAuth App Client Secret', secret: true },
-    ],
+    fields: clientFields('GitHub OAuth App'),
     testUrl: 'https://api.github.com/user',
     testHeaders: authHeaders('access_token', 'Bearer ', { Accept: 'application/vnd.github+json' }),
   },
   {
     id: 'slack', name: 'Slack', authType: 'oauth',
-    availability: 'ready',
     testingNote: 'Team channels and message context. Connect to sync conversations with signal-based priority filtering.',
     oauth: {
       authorizeUrl: 'https://slack.com/oauth/v2/authorize',
       tokenUrl: 'https://slack.com/api/oauth.v2.access',
       scopes: ['channels:read', 'channels:history', 'users:read'],
     },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Slack App Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'Slack App Client Secret', secret: true },
-    ],
+    fields: clientFields('Slack App'),
   },
   {
     id: 'notion', name: 'Notion', authType: 'oauth',
-    availability: 'ready',
     testingNote: 'Pages, databases, and workspace notes. Connect to import and sync Notion content.',
     oauth: {
       authorizeUrl: 'https://api.notion.com/v1/oauth/authorize',
@@ -163,21 +157,16 @@ const defaults: IntegrationDef[] = [
   },
   {
     id: 'linear', name: 'Linear', authType: 'oauth',
-    availability: 'ready',
     testingNote: 'Issues, roadmaps, and engineering status. Connect to sync project tracking data.',
     oauth: {
       authorizeUrl: 'https://linear.app/oauth/authorize',
       tokenUrl: 'https://api.linear.app/oauth/token',
       scopes: ['read'],
     },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Linear OAuth Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'Linear OAuth Client Secret', secret: true },
-    ],
+    fields: clientFields('Linear OAuth'),
   },
   {
     id: 'gitlab', name: 'GitLab', authType: 'oauth',
-    availability: 'ready',
     testingNote: 'Projects, merge requests, issues, and pipelines. Connect to sync activity from GitLab.',
     oauth: {
       authorizeUrl: 'https://gitlab.com/oauth/authorize',
@@ -194,7 +183,7 @@ const defaults: IntegrationDef[] = [
   },
 
   {
-    id: 'microsoft-365', name: 'Microsoft 365', authType: 'oauth', availability: 'ready',
+    id: 'microsoft-365', name: 'Microsoft 365', authType: 'oauth',
     testingNote: 'Beta connection through Microsoft Graph for mail, calendar, files, sites, and team conversations.',
     products: ['Outlook', 'OneDrive', 'SharePoint', 'Teams'],
     oauth: {
@@ -211,7 +200,7 @@ const defaults: IntegrationDef[] = [
     testHeaders: authHeaders('access_token'),
   },
   {
-    id: 'dropbox', name: 'Dropbox', authType: 'oauth', availability: 'ready',
+    id: 'dropbox', name: 'Dropbox', authType: 'oauth',
     testingNote: 'Beta connection for document and folder access.',
     oauth: {
       authorizeUrl: 'https://www.dropbox.com/oauth2/authorize',
@@ -229,60 +218,49 @@ const defaults: IntegrationDef[] = [
     testBody: () => 'null',
   },
   {
-    id: 'box', name: 'Box', authType: 'oauth', availability: 'ready',
+    id: 'box', name: 'Box', authType: 'oauth',
     testingNote: 'Beta connection for enterprise files and content.',
     oauth: {
       authorizeUrl: 'https://account.box.com/api/oauth2/authorize',
       tokenUrl: 'https://api.box.com/oauth2/token',
       scopes: [],
     },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Box OAuth client ID' },
-      { key: 'client_secret', label: 'Client secret', placeholder: 'Box OAuth client secret', secret: true },
-    ],
+    fields: clientFields('Box OAuth'),
     testUrl: 'https://api.box.com/2.0/users/me',
     testHeaders: authHeaders('access_token'),
   },
   {
-    id: 'asana', name: 'Asana', authType: 'api_key', availability: 'ready',
+    id: 'asana', name: 'Asana', authType: 'api_key',
     testingNote: 'Beta personal-token connection for projects, tasks, comments, and status.',
-    fields: [
-      { key: 'api_key', label: 'Personal access token', placeholder: 'Asana personal access token', secret: true },
-    ],
+    fields: apiKeyFields('Personal access token', 'Asana personal access token'),
     testUrl: 'https://app.asana.com/api/1.0/users/me',
     testHeaders: authHeaders('api_key'),
   },
   {
-    id: 'clickup', name: 'ClickUp', authType: 'api_key', availability: 'ready',
+    id: 'clickup', name: 'ClickUp', authType: 'api_key',
     testingNote: 'Beta personal-token connection for tasks, docs, projects, and comments.',
-    fields: [
-      { key: 'api_key', label: 'Personal API token', placeholder: 'ClickUp personal API token', secret: true },
-    ],
+    fields: apiKeyFields('Personal API token', 'ClickUp personal API token'),
     testUrl: 'https://api.clickup.com/api/v2/user',
     testHeaders: authHeaders('api_key', ''),
   },
   {
-    id: 'monday', name: 'monday.com', authType: 'api_key', availability: 'ready',
+    id: 'monday', name: 'monday.com', authType: 'api_key',
     testingNote: 'Beta API-token connection for boards, items, updates, and workdocs.',
-    fields: [
-      { key: 'api_key', label: 'API token', placeholder: 'monday.com API token', secret: true },
-    ],
+    fields: apiKeyFields('API token', 'monday.com API token'),
     testUrl: 'https://api.monday.com/v2',
     testMethod: 'POST',
     testHeaders: authHeaders('api_key', '', { 'content-type': 'application/json' }),
     testBody: () => JSON.stringify({ query: 'query { me { id name } }' }),
   },
   {
-    id: 'perplexity', name: 'Perplexity', authType: 'api_key', availability: 'ready',
+    id: 'perplexity', name: 'Perplexity', authType: 'api_key',
     testingNote: 'Beta API connection for research workflows and generated answers.',
-    fields: [
-      { key: 'api_key', label: 'API key', placeholder: 'pplx-...', secret: true },
-    ],
+    fields: apiKeyFields('API key', 'pplx-...'),
     testUrl: 'https://api.perplexity.ai/v1/models',
     testHeaders: authHeaders('api_key'),
   },
   {
-    id: 'canva', name: 'Canva', authType: 'oauth', availability: 'ready',
+    id: 'canva', name: 'Canva', authType: 'oauth',
     testingNote: 'Beta OAuth connection for designs, documents, and presentations.',
     oauth: {
       authorizeUrl: 'https://www.canva.com/api/oauth/authorize',
@@ -291,39 +269,31 @@ const defaults: IntegrationDef[] = [
       pkce: true,
       tokenClientAuth: 'basic',
     },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Canva integration client ID' },
-      { key: 'client_secret', label: 'Client secret', placeholder: 'Canva integration client secret', secret: true },
-    ],
+    fields: clientFields('Canva integration'),
     testUrl: 'https://api.canva.com/rest/v1/users/me/profile',
     testHeaders: authHeaders('access_token'),
   },
   {
-    id: 'airtable', name: 'Airtable', authType: 'api_key', availability: 'ready',
+    id: 'airtable', name: 'Airtable', authType: 'api_key',
     testingNote: 'Beta personal-token connection for bases, tables, records, and comments.',
-    fields: [
-      { key: 'api_key', label: 'Personal access token', placeholder: 'pat...', secret: true },
-    ],
+    fields: apiKeyFields('Personal access token', 'pat...'),
     testUrl: 'https://api.airtable.com/v0/meta/whoami',
     testHeaders: authHeaders('api_key'),
   },
   {
-    id: 'miro', name: 'Miro', authType: 'oauth', availability: 'ready',
+    id: 'miro', name: 'Miro', authType: 'oauth',
     testingNote: 'Beta OAuth connection for boards, cards, notes, and diagrams.',
     oauth: {
       authorizeUrl: 'https://miro.com/oauth/authorize',
       tokenUrl: 'https://api.miro.com/v1/oauth/token',
       scopes: ['boards:read', 'team:read'],
     },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Miro app client ID' },
-      { key: 'client_secret', label: 'Client secret', placeholder: 'Miro app client secret', secret: true },
-    ],
+    fields: clientFields('Miro app'),
     testUrl: 'https://api.miro.com/v2/boards?limit=1',
     testHeaders: authHeaders('access_token'),
   },
   {
-    id: 'atlassian', name: 'Atlassian', authType: 'oauth', availability: 'ready',
+    id: 'atlassian', name: 'Atlassian', authType: 'oauth',
     testingNote: 'Beta shared Atlassian OAuth connection for work and knowledge context.',
     products: ['Jira', 'Confluence', 'Trello'],
     oauth: {
@@ -333,24 +303,19 @@ const defaults: IntegrationDef[] = [
       extraParams: { audience: 'api.atlassian.com', prompt: 'consent' },
       tokenRequestFormat: 'json',
     },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Atlassian OAuth client ID' },
-      { key: 'client_secret', label: 'Client secret', placeholder: 'Atlassian OAuth client secret', secret: true },
-    ],
+    fields: clientFields('Atlassian OAuth'),
     testUrl: 'https://api.atlassian.com/oauth/token/accessible-resources',
     testHeaders: authHeaders('access_token'),
   },
   {
-    id: 'hubspot', name: 'HubSpot', authType: 'api_key', availability: 'ready',
+    id: 'hubspot', name: 'HubSpot', authType: 'api_key',
     testingNote: 'Beta private-app connection for contacts, companies, deals, and activity.',
-    fields: [
-      { key: 'api_key', label: 'Private app access token', placeholder: 'pat-...', secret: true },
-    ],
+    fields: apiKeyFields('Private app access token', 'pat-...'),
     testUrl: 'https://api.hubapi.com/crm/v3/objects/contacts?limit=1&archived=false',
     testHeaders: authHeaders('api_key'),
   },
   {
-    id: 'salesforce', name: 'Salesforce', authType: 'oauth', availability: 'ready',
+    id: 'salesforce', name: 'Salesforce', authType: 'oauth',
     testingNote: 'Beta OAuth connection for accounts, contacts, opportunities, and activity.',
     oauth: {
       authorizeUrl: 'https://login.salesforce.com/services/oauth2/authorize',
@@ -365,24 +330,22 @@ const defaults: IntegrationDef[] = [
     testHeaders: authHeaders('access_token'),
   },
   {
-    id: 'attio', name: 'Attio', authType: 'api_key', availability: 'ready',
+    id: 'attio', name: 'Attio', authType: 'api_key',
     testingNote: 'Beta access-token connection for people, companies, lists, and notes.',
-    fields: [
-      { key: 'api_key', label: 'Access token', placeholder: 'Attio access token', secret: true },
-    ],
+    fields: apiKeyFields('Access token', 'Attio access token'),
     testUrl: 'https://api.attio.com/v2/self',
     testHeaders: authHeaders('api_key'),
   },
   {
-    id: 'clay', name: 'Clay', authType: 'api_key', availability: 'ready',
+    id: 'clay', name: 'Clay', authType: 'api_key',
     testingNote: 'Beta API-key connection for enrichment and prospecting workflows.',
-    fields: [
-      { key: 'api_key', label: 'API key', placeholder: 'Clay API key', secret: true },
-    ],
+    fields: apiKeyFields('API key', 'Clay API key'),
   },
 ];
 
-const integrations = new Map(defaults.map(def => [def.id, def]));
+const integrations = new Map<string, IntegrationDef>(
+  defaults.map(def => [def.id, { ...def, availability: 'ready' }]),
+);
 
 function copyIntegration(def: IntegrationDef): IntegrationDef {
   const { testHeaders, testBody, testUrl, ...data } = def;
@@ -408,6 +371,8 @@ export function getIntegration(id: string, config?: Record<string, unknown>): In
 }
 
 export function registerIntegration(def: IntegrationDef): void {
+  validateIntegrationId(def.id);
+  if (def.oauth) validateTokenEndpoint(def.oauth.tokenUrl);
   integrations.set(def.id, copyIntegration(def));
 }
 

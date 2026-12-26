@@ -11,6 +11,12 @@ export interface ConnectorEnv {
   mcpPortBase: number;
 }
 
+export function validateIntegrationId(id: string): void {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$/.test(id)) {
+    throw new TypeError('Invalid integration id');
+  }
+}
+
 export function credential(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
@@ -30,11 +36,16 @@ export function isHttpEndpoint(value: string): boolean {
   return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.href.includes('#');
 }
 
-/** Override the registry endpoint or supply one for a service without a definition. */
-export function registerTokenEndpoint(serviceId: string, tokenUrl: string): void {
+export function validateTokenEndpoint(tokenUrl: string): void {
   if (!isHttpEndpoint(tokenUrl)) {
     throw new TypeError('Expected an HTTP token endpoint without credentials or a fragment');
   }
+}
+
+/** Override the registry endpoint or supply one for a service without a definition. */
+export function registerTokenEndpoint(serviceId: string, tokenUrl: string): void {
+  validateIntegrationId(serviceId);
+  validateTokenEndpoint(tokenUrl);
   tokenEndpoints.set(serviceId, tokenUrl);
 }
 
