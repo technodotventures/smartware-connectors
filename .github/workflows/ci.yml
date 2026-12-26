@@ -64,5 +64,5 @@ jobs:
             echo "import '@technodotventures/smartware-connectors$entry';" >> consumer.ts
           done
           "$GITHUB_WORKSPACE/node_modules/.bin/tsc" --module nodenext --target es2023 --strict --noUncheckedSideEffectImports consumer.ts
-          bun consumer.js
-          node consumer.js
+          bun ./consumer.js
+          node ./consumer.js
