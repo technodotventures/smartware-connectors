@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import type Database from 'better-sqlite3';
+import type { ConnectorDatabase } from '../schema.js';
+import { where } from './query.js';
 
 export type CallerKind = 'owner' | 'client' | 'unauthenticated';
 export type CallStatus = 'ok' | 'error';
@@ -39,38 +40,6 @@ export interface RecordMcpCallInput {
   caller_kind: CallerKind;
 }
 
-/** Best-effort: truncate stringified args to 200 chars so we never store full payload contents. */
-function summarizeArgs(args: unknown): string | null {
-  if (args === undefined || args === null) return null;
-  try {
-    const json = JSON.stringify(args);
-    return json.length > 200 ? json.slice(0, 197) + '…' : json;
-  } catch {
-    return '[unserializable]';
-  }
-}
-
-export function recordMcpCall(db: Database.Database, input: RecordMcpCallInput): McpCallAuditEntry {
-  const row: McpCallAuditEntry = {
-    id: `mcall_${crypto.randomBytes(10).toString('base64url')}`,
-    actor_id: input.actor_id,
-    service_id: input.service_id,
-    tool_name: input.tool_name,
-    args_summary: summarizeArgs(input.args),
-    status: input.status,
-    error_kind: input.error_kind ?? null,
-    duration_ms: input.duration_ms,
-    grant_id: input.grant_id ?? null,
-    caller_kind: input.caller_kind,
-    observed_at: new Date().toISOString(),
-  };
-  db.prepare(`
-    INSERT INTO mcp_tool_calls (id, actor_id, service_id, tool_name, args_summary, status, error_kind, duration_ms, grant_id, caller_kind, observed_at)
-    VALUES (@id, @actor_id, @service_id, @tool_name, @args_summary, @status, @error_kind, @duration_ms, @grant_id, @caller_kind, @observed_at)
-  `).run(row);
-  return row;
-}
-
 export interface AuditQueryFilter {
   actor_id?: string;
   service_id?: string;
@@ -79,15 +48,35 @@ export interface AuditQueryFilter {
   since?: string;
 }
 
-export function listMcpCalls(db: Database.Database, filter: AuditQueryFilter = {}): McpCallAuditEntry[] {
-  const clauses: string[] = [];
-  const params: Record<string, unknown> = {};
-  if (filter.actor_id) { clauses.push('actor_id = @actor_id'); params['actor_id'] = filter.actor_id; }
-  if (filter.service_id) { clauses.push('service_id = @service_id'); params['service_id'] = filter.service_id; }
-  if (filter.status) { clauses.push('status = @status'); params['status'] = filter.status; }
-  if (filter.since) { clauses.push('observed_at >= @since'); params['since'] = filter.since; }
-  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  const limit = Math.max(1, Math.min(500, filter.limit ?? 100));
-  params['limit'] = limit;
-  return db.prepare(`SELECT * FROM mcp_tool_calls ${where} ORDER BY observed_at DESC LIMIT @limit`).all(params) as McpCallAuditEntry[];
+// Keep argument names for diagnostics without persisting tokens or document contents.
+function summarizeArgs(args: unknown): string | null {
+  if (args == null) return null;
+  if (Array.isArray(args)) return `array(${args.length})`;
+  if (typeof args !== 'object') return typeof args;
+  const summary = Object.keys(args).join(', ');
+  return summary.length > 200 ? summary.slice(0, 199) + '…' : summary;
+}
+
+export function recordMcpCall(db: ConnectorDatabase, input: RecordMcpCallInput): McpCallAuditEntry {
+  return db.prepare(`
+    INSERT INTO mcp_tool_calls
+      (id, actor_id, service_id, tool_name, args_summary, status, error_kind, duration_ms, grant_id, caller_kind, observed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+  `).get(
+    `mcall_${crypto.randomBytes(10).toString('base64url')}`, input.actor_id, input.service_id,
+    input.tool_name, summarizeArgs(input.args), input.status, input.error_kind ?? null, input.duration_ms,
+    input.grant_id ?? null, input.caller_kind, new Date().toISOString(),
+  ) as McpCallAuditEntry;
+}
+
+export function listMcpCalls(db: ConnectorDatabase, filter: AuditQueryFilter = {}): McpCallAuditEntry[] {
+  const { sql, values } = where({
+    'actor_id = ?': filter.actor_id,
+    'service_id = ?': filter.service_id,
+    'status = ?': filter.status,
+    'observed_at >= ?': filter.since,
+  });
+  const limit = Number.isFinite(filter.limit) ? Math.max(1, Math.min(500, Math.trunc(filter.limit!))) : 100;
+  return db.prepare(`SELECT * FROM mcp_tool_calls ${sql} ORDER BY observed_at DESC, rowid DESC LIMIT ?`)
+    .all(...values, limit) as McpCallAuditEntry[];
 }

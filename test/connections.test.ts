@@ -1,0 +1,94 @@
+import { Database } from 'bun:sqlite';
+import { expect, expectTypeOf, test } from 'bun:test';
+import type BetterSqlite3 from 'better-sqlite3';
+import {
+  approveGrantRequest, checkConnectionGrant, createConnectionGrant, createGrantRequest,
+  denyGrantRequest, ensureConnectorSchema, getGrantRequest, listConnectionGrants,
+  listGrantRequests, listMcpCalls, recordMcpCall, revokeConnectionGrant,
+  type ConnectorDatabase,
+} from '../src/index.js';
+
+function database() {
+  const db = new Database(':memory:');
+  ensureConnectorSchema(db);
+  ensureConnectorSchema(db);
+  return db;
+}
+
+const subject = { actor_id: 'alice', service_id: 'github' };
+const direct = { ...subject, created_by: 'owner' };
+
+test('native Bun and Node database types meet the SQLite contract', () => {
+  expectTypeOf<BetterSqlite3.Database>().toExtend<ConnectorDatabase>();
+  using db = new Database(':memory:', { strict: true });
+  ensureConnectorSchema(db);
+  const grant = createConnectionGrant(db, direct);
+  expect(checkConnectionGrant(db, 'alice', 'github', 'any')).toEqual(grant);
+});
+
+test('grant decisions are terminal and approval preserves overrides', () => {
+  using db = database();
+  const request = createGrantRequest(db, { ...subject, requested_expires_at: 1, reason: 'sync' });
+  const approved = approveGrantRequest(db, request.id, 'admin', { tool_pattern: 'read_*', expires_at: null });
+  if (!approved) throw new Error("Approval failed");
+  expect(approved.grant).toMatchObject({ ...subject, note: 'sync', expires_at: null, tool_pattern: 'read_*' });
+  expect(getGrantRequest(db, request.id)).toEqual(approved.request);
+  expect(approved.request.approved_grant_id).toBe(approved.grant.id);
+  expect(approveGrantRequest(db, request.id, 'other')).toBeNull();
+  expect(denyGrantRequest(db, request.id, 'other')).toBeNull();
+  const second = createGrantRequest(db, subject);
+  const denied = denyGrantRequest(db, second.id, 'admin');
+  expect(denied?.status).toBe('denied');
+  expect(approveGrantRequest(db, second.id, 'other')).toBeNull();
+  expect(listGrantRequests(db, { status: 'denied', actor_id: 'alice' })).toEqual([denied!]);
+  expect(listGrantRequests(db, { actor_id: '' })).toEqual([]);
+  expect(listConnectionGrants(db)).toEqual([approved.grant]);
+  expect(getGrantRequest(db, 'missing')).toBeNull();
+});
+
+test('a failed approval rolls back both the grant and the request change', () => {
+  using db = database();
+  const request = createGrantRequest(db, subject);
+  db.prepare(`CREATE TRIGGER fail BEFORE UPDATE ON connection_grant_requests
+    BEGIN SELECT RAISE(ABORT, 'approval failed'); END`).run();
+  expect(() => approveGrantRequest(db, request.id, 'admin')).toThrow('approval failed');
+  expect(listConnectionGrants(db)).toEqual([]);
+  expect(getGrantRequest(db, request.id)).toEqual(request);
+});
+
+test('actor, service, expiry, literal segments and revocation all constrain access', () => {
+  using db = database();
+  expect(() => createConnectionGrant(db, { ...direct, expires_at: NaN })).toThrow(RangeError);
+  createConnectionGrant(db, { ...direct, expires_at: Date.now() });
+  const grant = createConnectionGrant(db, { ...direct, tool_pattern: 'get.[*]**_a*b' });
+  const check = (name: string) => checkConnectionGrant(db, 'alice', 'github', name);
+  expect(check('get.[data]_ab')).toEqual(grant);
+  expect(check('getA[data]_ab')).toBeNull();
+  expect(check('get.[data]_abc')).toBeNull();
+  expect(checkConnectionGrant(db, 'bob', 'github', 'get.[data]_ab')).toBeNull();
+  expect(checkConnectionGrant(db, 'alice', 'slack', 'get.[data]_ab')).toBeNull();
+  const revoked = revokeConnectionGrant(db, grant.id);
+  expect(revoked?.revoked_at).toBeTruthy();
+  expect(revokeConnectionGrant(db, grant.id)).toEqual(revoked);
+  expect(revokeConnectionGrant(db, 'missing')).toBeNull();
+  expect(check('get.[data]_ab')).toBeNull();
+  createConnectionGrant(db, { ...direct, tool_pattern: 'foo*oo' });
+  expect(check('foo')).toBeNull();
+  expect(check('foooo')).toBeTruthy();
+  expect(listConnectionGrants(db, { service_id: '' })).toEqual([]);
+});
+
+test('audit queries are deterministic, bounded and omit argument values', () => {
+  using db = database();
+  const input = {
+    ...subject, tool_name: 'read', status: 'ok', duration_ms: 5, caller_kind: 'client',
+    args: { password: 'secret', query: 'private' },
+  } as const;
+  const call = recordMcpCall(db, input);
+  expect(call.args_summary).toBe('password, query');
+  const second = recordMcpCall(db, { ...input, status: 'error', error_kind: 'unknown', args: 1n });
+  expect(listMcpCalls(db, { limit: 1.8 })).toEqual([second]);
+  expect(listMcpCalls(db, { ...subject, since: call.observed_at, status: 'ok' })).toEqual([call]);
+  expect(listMcpCalls(db, { actor_id: '' })).toEqual([]);
+  expect(listMcpCalls(db, { limit: NaN })).toHaveLength(2);
+});

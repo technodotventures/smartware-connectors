@@ -15,7 +15,7 @@
 export { type ConnectorEnv } from './config.js';
 
 // ── Database schema ──
-export { ensureConnectorSchema } from './schema.js';
+export { type ConnectorDatabase, ensureConnectorSchema } from './schema.js';
 
 // ── Integration config (file-based credential storage) ──
 export {
