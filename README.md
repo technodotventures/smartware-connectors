@@ -1,35 +1,52 @@
 # @technodotventures/smartware-connectors
 
-Connector infrastructure for
-[Smartware](https://github.com/technodotventures/Smartware)-powered apps.
-
-Provides everything an app needs to connect to external services: OAuth token management, MCP client pool with Docker runtime, connection grants and audit logging, and a registry of integration definitions.
+ESM connector library for [Smartware](https://github.com/technodotventures/Smartware) apps. It manages OAuth credentials, SQLite grants and audit records, Docker-backed MCP providers, and external MCP servers over stdio or Streamable HTTP.
 
 ## Install
 
-```bash
-npm install @technodotventures/smartware-connectors
+```sh
+bun add @technodotventures/smartware-connectors
 ```
 
-Peer dependencies (your app must provide):
-- `@modelcontextprotocol/sdk` ^1.29.0
-- `better-sqlite3` ^12.0.0 or ^13.0.0
+The package includes its MCP v2 client. Pass an open SQLite database to the grant and audit functions. Bun apps can use `bun:sqlite`. Node.js 22+ apps can install `better-sqlite3` and pass a database from that package.
 
-## Quick start
+## Grant access
 
-```typescript
+This example runs locally with Bun. The host app authenticates each actor and decides who can approve requests.
+
+```ts
+import { Database } from 'bun:sqlite';
 import {
-  type ConnectorEnv,
-  ensureConnectorSchema,
-  listIntegrations,
-  getIntegration,
-  listMcpTools,
-  callMcpTool,
-  getFreshAccessToken,
-  shutdownMcpClients,
+  approveGrantRequest, checkConnectionGrant, createGrantRequest,
+  ensureConnectorSchema, revokeConnectionGrant,
 } from '@technodotventures/smartware-connectors';
 
-// 1. Define your env (your app's config layer provides these values)
+using db = new Database(':memory:');
+ensureConnectorSchema(db);
+const request = createGrantRequest(db, {
+  actor_id: 'reader',
+  service_id: 'github',
+  tool_pattern: 'search_*',
+  requested_expires_at: Date.now() + 3_600_000,
+});
+
+const approval = approveGrantRequest(db, request.id, 'owner');
+if (approval) {
+  const grant = checkConnectionGrant(db, 'reader', 'github', 'search_issues');
+  console.log(grant?.id);
+  revokeConnectionGrant(db, approval.grant.id);
+}
+```
+
+Use epoch milliseconds for expiry. Only `*` is a wildcard. A missing or already resolved request returns `null` on approval or denial. The host must check the grant **before** calling a tool and use `recordMcpCall` to audit each attempt. Audit summaries store argument names or the payload type, omitting argument values.
+
+## Connect a provider
+
+```ts
+import {
+  type ConnectorEnv, getIntegration, listMcpTools, shutdownMcpClients, writeIntegrationConfig,
+} from '@technodotventures/smartware-connectors';
+
 const env: ConnectorEnv = {
   dataDir: './data',
   mcpClientEnabled: true,
@@ -37,123 +54,70 @@ const env: ConnectorEnv = {
   mcpPortBase: 5100,
 };
 
-// 2. Initialize the database schema
-import Database from 'better-sqlite3';
-const db = new Database('./data/app.db');
-ensureConnectorSchema(db);
+// Call after your app completes the OAuth flow.
+export async function connectDrive(credentials: {
+  client_id: string;
+  client_secret: string;
+  access_token: string;
+  refresh_token: string;
+  expires_at: number;
+}) {
+  await writeIntegrationConfig(env, 'google-drive', credentials);
+  return listMcpTools(env, 'google-drive');
+}
 
-// 3. Use the integration registry
-const integrations = listIntegrations();
-const drive = getIntegration('google-drive');
-
-// 4. Call MCP tools via Docker-managed servers
-const tools = await listMcpTools(env, 'google-drive');
-const result = await callMcpTool(env, 'google-drive', 'search_files', { query: 'meeting notes' });
-
-// 5. Clean up on shutdown
-await shutdownMcpClients(env);
+export const drive = getIntegration('google-drive');
+export const shutdown = () => shutdownMcpClients(env);
 ```
 
-## Architecture
+- Use `listIntegrations()` for service metadata. `registerIntegration()` adds or replaces a definition. Refresh uses its OAuth token URL unless the host supplies an explicit `registerTokenEndpoint()` override.
+- For GitLab, persist the original `redirect_uri`. For self-managed instances, set `gitlab_url` to the trusted HTTPS base URL and pass the config to `getIntegration('gitlab', config)` when building the authorization and validation requests.
+- `getFreshAccessToken()` refreshes within one minute of expiry when refresh credentials are available. Concurrent refreshes share a request within a process. Writes replace private JSON files atomically. Give each data directory a single writer process and restrict access to it. Credentials are stored in plaintext with file mode `0600`.
+- Use the names and input schemas from `listMcpTools()` when calling `callMcpTool(env, providerId, toolName, args)`. Missing tools and execution failures raise distinct errors.
 
-```
-@technodotventures/smartware-connectors
-├── ConnectorEnv              Config interface (dataDir, mcpClientEnabled, etc.)
-├── Integration Registry      Service definitions (OAuth endpoints, fields, scopes)
-├── Integration Config        File-based credential storage (JSON, 0o600)
-├── MCP Clients
-│   ├── Registry              Docker image definitions
-│   ├── Docker Runtime        Container lifecycle (start, stop, readiness)
-│   ├── Client Pool           MCP SDK client management + tool calls
-│   └── Health                Docker + container health checks, prewarm
-├── Connections
-│   ├── OAuth Refresh         Token refresh for Google, GitHub, Slack, Notion, Linear
-│   ├── Grants                Per-actor tool access grants (glob patterns, expiry)
-│   ├── Grant Requests        Approval workflow for grant requests
-│   └── Audit                 MCP tool call audit logging
-├── External MCP              User-configured stdio/HTTP MCP servers
-└── Schema                    SQLite table definitions (connection_grants, mcp_tool_calls, etc.)
-```
+### Docker providers
 
-## Extending the registry
+Google Drive, Google Calendar, Gmail, GitHub, Slack, Notion and Linear use digest-pinned images. [Klavis has retired its integration project](https://github.com/Klavis-AI/klavis). Hosts can replace any image or add a GitLab adapter with `registerMcpProvider()`. The adapter must accept a base64-encoded JSON object containing `access_token` in the `x-auth-data` header.
 
-Apps can register their own integrations at runtime:
+```ts
+import { registerMcpProvider } from '@technodotventures/smartware-connectors/mcp-clients';
 
-```typescript
-import { registerIntegration, registerMcpProvider, registerTokenEndpoint } from '@technodotventures/smartware-connectors';
-
-// Add a custom OAuth provider
-registerIntegration({
-  id: 'my-service',
-  name: 'My Service',
-  authType: 'oauth',
-  availability: 'ready',
-  oauth: {
-    authorizeUrl: 'https://my-service.com/oauth/authorize',
-    tokenUrl: 'https://my-service.com/oauth/token',
-    scopes: ['read', 'write'],
-  },
-  fields: [
-    { key: 'client_id', label: 'Client ID' },
-    { key: 'client_secret', label: 'Client Secret', secret: true },
-  ],
-});
-
-// Register its token refresh endpoint
-registerTokenEndpoint('my-service', 'https://my-service.com/oauth/token');
-
-// Register a custom MCP Docker provider
 registerMcpProvider({
-  id: 'my-service',
-  image: 'ghcr.io/my-org/my-mcp-server',
-  digest: 'sha256:abc123...',
+  id: 'gitlab',
+  image: 'registry.example.org/connectors/gitlab',
   containerPort: 5000,
   mcpPath: '/mcp/',
 });
 ```
 
-## Subpath exports
+An optional `digest` takes the form `sha256:` followed by 64 lowercase hexadecimal digits. Unpinned custom images use the latest tag. Containers bind to loopback on `mcpPortBase` plus the provider's registration index. Use separate port ranges for concurrent environments. Stop any older unlabelled containers occupying those ports before upgrading. The runtime only manages containers labelled for its environment.
 
-```typescript
-// Everything
-import { ... } from '@technodotventures/smartware-connectors';
+Call `prewarmProviders(env, ids)` to start selected servers early, `getMcpHealth(env)` to check image and container state, and `shutdownMcpClients(env)` after outstanding calls finish. Shutdown reports removal failures in an `AggregateError`.
 
-// Just MCP client pool + Docker + registry
-import { ... } from '@technodotventures/smartware-connectors/mcp-clients';
+### External MCP servers
 
-// Just grants, audit, OAuth
-import { ... } from '@technodotventures/smartware-connectors/connections';
+Use the `/mcp` entry point for `upsertExternalMcpServer`, `listExternalMcpTools`, `callExternalMcpReadOnlyTool` and `searchExternalMcpContext`. Configure only trusted URLs and commands. A stdio command runs with the app's operating system permissions.
 
-// Just external MCP server management
-import { ... } from '@technodotventures/smartware-connectors/mcp';
-```
+Servers start disabled. Changes to a destination clear inherited credentials and tool permissions and require explicit enablement. Public listings omit header and environment values, URL queries, command arguments and context arguments. Treat `getExternalMcpServer()` as private.
 
-## Design principles
-
-- **No process.env reads** — apps pass `ConnectorEnv`, the package never reads env vars directly
-- **No framework dependency** — pure TypeScript, works with Fastify, Express, Hono, or bare Node
-- **Peer dependencies** — apps bring their own `@modelcontextprotocol/sdk` and `better-sqlite3` versions
-- **Runtime-extensible** — `registerIntegration()`, `registerMcpProvider()`, `registerTokenEndpoint()` let apps add providers without forking
+A nonempty `allowed_tools` restricts access to those names and can authorize an unannotated tool. Otherwise a tool needs `readOnlyHint: true`. Explicitly writable or destructive tools are denied in both cases. Annotations come from the server. Use trusted servers and provider credentials with limited privileges.
 
 ## Development
 
-Requirements: Node.js 22 or newer.
+Use the Bun version in `package.json` and Node.js for the native SQLite consumer check.
 
-```bash
-npm ci
-npm run typecheck
-npm run build
+```sh
+bun install --frozen-lockfile
+bun audit --production --audit-level=low
+bun run typecheck
+bun run lint
+bun test
+bun run build
+node test/consumer.mjs
+bun pm pack --dry-run
 ```
 
-CI also validates the native SQLite runtime, production dependency audit, and
-packed package surface on Node.js 22 and 24.
-
-## Smartware ecosystem
-
-- [Smartware](https://github.com/technodotventures/Smartware) — the memory
-  protocol and reference implementation.
-- [Smartware MCP Servers](https://github.com/technodotventures/smartware-mcp-servers) —
-  Docker-packaged MCP service adapters managed by this runtime.
+The root exports the full API. The `/connections`, `/mcp-clients` and `/mcp` entry points expose the connection, Docker and external server APIs respectively. CI checks the build on Node.js 22, 24 and 26 and exercises a Docker-hosted test server.
 
 ## License
 
