@@ -19,6 +19,9 @@ try {
   assert.ok(approval);
   assert.equal(approval.grant.expires_at, expires);
   assert.deepEqual(connections.checkConnectionGrant(db, 'user', 'github', 'search'), approval.grant);
+  assert.equal(connections.checkConnectionGrant(db, 'user', 'github', 'invalid\uD800'), null);
+  connections.revokeConnectionGrant(db, approval.grant.id);
+  assert.equal(connections.checkConnectionGrant(db, 'user', 'github', 'search'), null);
 } finally {
   db.close();
 }

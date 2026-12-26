@@ -4,6 +4,7 @@ export function where(expressions: Record<string, string | undefined>) {
   const values: string[] = [];
   for (const [expression, value] of Object.entries(expressions)) {
     if (value === undefined) continue;
+    if (!value.isWellFormed()) throw new TypeError('Invalid Unicode in query filter');
     clauses.push(expression);
     values.push(value);
   }
@@ -16,9 +17,14 @@ export function validateExpiry(value?: number | null): number | null {
   return value;
 }
 
+// Lone surrogates become U+FFFD at the SQLite boundary and can alias another identity.
+export function validGrantField(value: string): boolean {
+  return typeof value === 'string' && value.isWellFormed() && value.trim().length > 0;
+}
+
 export function validateGrantTarget(actor: string, service: string, pattern = '*'): void {
-  if (!actor.trim() || !service.trim() || !pattern.trim()) {
-    throw new TypeError('Grant actor, service and tool pattern must be nonempty');
+  if (![actor, service, pattern].every(validGrantField)) {
+    throw new TypeError('Grant actor, service and tool pattern must be nonempty, well-formed strings');
   }
 }
 

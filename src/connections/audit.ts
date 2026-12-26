@@ -61,6 +61,9 @@ function summarizeArgs(args: unknown): string | null {
 }
 
 export function recordMcpCall(db: ConnectorDatabase, input: RecordMcpCallInput): McpCallAuditEntry {
+  if (![input.actor_id, input.service_id, input.tool_name].every(value => value.isWellFormed())) {
+    throw new TypeError('Invalid Unicode in audit identity');
+  }
   if (!Number.isFinite(input.duration_ms) || input.duration_ms < 0) {
     throw new RangeError('Expected a finite nonnegative duration');
   }

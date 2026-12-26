@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { ConnectorDatabase } from '../schema.js';
-import { inserted, validateExpiry, validateGrantTarget, where } from './query.js';
+import { inserted, validateExpiry, validateGrantTarget, validGrantField, where } from './query.js';
 
 const columns = `id, actor_id, service_id, tool_pattern,
   CAST(expires_at AS REAL) AS expires_at, revoked_at, created_at, created_by, note`;
@@ -54,7 +54,7 @@ export function listConnectionGrants(
 
 export function createConnectionGrant(db: ConnectorDatabase, input: ConnectionGrantInput): ConnectionGrantRow {
   validateGrantTarget(input.actor_id, input.service_id, input.tool_pattern);
-  if (!input.created_by.trim()) throw new TypeError('Grant creator is required');
+  if (!validGrantField(input.created_by)) throw new TypeError('Invalid grant creator');
   const row = db.prepare(`
     INSERT INTO connection_grants (id, actor_id, service_id, tool_pattern, expires_at, created_at, created_by, note)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${columns}
@@ -81,12 +81,16 @@ export function checkConnectionGrant(
   serviceId: string,
   toolName: string,
 ): ConnectionGrantRow | null {
-  if (!actorId.trim() || !serviceId.trim() || !toolName.trim()) return null;
+  if (![actorId, serviceId, toolName].every(validGrantField)) return null;
   const grants = db.prepare(`
     SELECT ${columns} FROM connection_grants
     WHERE actor_id = ? AND service_id = ? AND revoked_at IS NULL
       AND (expires_at IS NULL OR (typeof(expires_at) = 'integer' AND expires_at > ?))
+      AND (tool_pattern = ? OR instr(tool_pattern, '*') > 0)
     ORDER BY created_at DESC, rowid DESC
-  `).all(actorId, serviceId, Date.now()) as ConnectionGrantRow[];
-  return grants.find(grant => matches(grant.tool_pattern, toolName)) ?? null;
+  `).iterate(actorId, serviceId, Date.now(), toolName) as Iterable<ConnectionGrantRow>;
+  for (const grant of grants) {
+    if (matches(grant.tool_pattern, toolName)) return grant;
+  }
+  return null;
 }

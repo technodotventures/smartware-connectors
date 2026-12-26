@@ -6,6 +6,7 @@ export interface ConnectorDatabase {
     run(...values: Binding[]): unknown;
     get(...values: Binding[]): unknown;
     all(...values: Binding[]): unknown[];
+    iterate(...values: Binding[]): Iterable<unknown>;
   };
   transaction<T>(fn: () => T): { immediate(): T };
 }
@@ -24,6 +25,8 @@ const schema = [
     )`,
   `CREATE INDEX IF NOT EXISTS idx_connection_grants_actor
       ON connection_grants (actor_id, service_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_connection_grants_active
+      ON connection_grants (actor_id, service_id, created_at) WHERE revoked_at IS NULL`,
   `CREATE TABLE IF NOT EXISTS connection_grant_requests (
       id                    TEXT PRIMARY KEY,
       actor_id              TEXT NOT NULL,

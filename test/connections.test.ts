@@ -139,6 +139,34 @@ test('revocation only updates an active row once', () => {
   expect(revokeConnectionGrant(db, grant.id)).toEqual(revoked);
 });
 
+test('malformed Unicode cannot alias an actor or tool when SQLite encodes text', () => {
+  using db = database();
+  const malformed = 'account\uD800';
+  const actor = 'account\uFFFD';
+  const grant = createConnectionGrant(db, { ...direct, actor_id: actor });
+  expect(checkConnectionGrant(db, actor, 'github', 'read')).toEqual(grant);
+  expect(checkConnectionGrant(db, malformed, 'github', 'read')).toBeNull();
+  expect(checkConnectionGrant(db, actor, 'github', malformed)).toBeNull();
+  expect(() => createConnectionGrant(db, { ...direct, actor_id: malformed })).toThrow();
+  expect(() => createGrantRequest(db, { ...subject, tool_pattern: malformed })).toThrow();
+  expect(() => listConnectionGrants(db, { actor_id: malformed })).toThrow('Unicode');
+  expect(() => recordMcpCall(db, {
+    ...subject, actor_id: malformed, tool_name: 'read', args: null, caller_kind: 'client', status: 'ok', duration_ms: 0,
+  })).toThrow('Unicode');
+});
+
+test('authorization stops at the newest matching grant without leaving a read lock', () => {
+  using db = database();
+  const exact = createConnectionGrant(db, { ...direct, tool_pattern: 'read_🗂' });
+  const wildcard = createConnectionGrant(db, { ...direct, tool_pattern: 'read_*' });
+  createConnectionGrant(db, { ...direct, tool_pattern: 'write_*' });
+  db.run('UPDATE connection_grants SET created_at = ?', [new Date().toISOString()]);
+  expect(checkConnectionGrant(db, 'alice', 'github', 'read_🗂')).toEqual(expect.objectContaining({ id: wildcard.id }));
+  revokeConnectionGrant(db, wildcard.id);
+  expect(checkConnectionGrant(db, 'alice', 'github', 'read_🗂')?.id).toBe(exact.id);
+  db.run('DROP TABLE connection_grants');
+});
+
 test('ignored updates cannot report a resolved request or a revoked grant', () => {
   using db = database();
   const request = createGrantRequest(db, subject);

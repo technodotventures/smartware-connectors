@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { ConnectorDatabase } from '../schema.js';
-import { inserted, validateExpiry, validateGrantTarget, where } from './query.js';
+import { inserted, validateExpiry, validateGrantTarget, validGrantField, where } from './query.js';
 
 import { createConnectionGrant, type ConnectionGrantRow } from './grants.js';
 
@@ -91,7 +91,7 @@ export function approveGrantRequest(
 }
 
 export function denyGrantRequest(db: ConnectorDatabase, id: string, denier: string): ConnectionGrantRequestRow | null {
-  if (!denier.trim()) throw new TypeError('Grant request denier is required');
+  if (!validGrantField(denier)) throw new TypeError('Invalid grant request denier');
   const row = db.prepare(`
     UPDATE connection_grant_requests SET status = 'denied', resolved_at = ?, resolved_by = ?
     WHERE id = ? AND status = 'pending' RETURNING ${columns}
