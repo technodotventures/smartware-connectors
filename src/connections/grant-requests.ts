@@ -96,5 +96,6 @@ export function denyGrantRequest(db: ConnectorDatabase, id: string, denier: stri
     UPDATE connection_grant_requests SET status = 'denied', resolved_at = ?, resolved_by = ?
     WHERE id = ? AND status = 'pending' RETURNING ${columns}
   `).get(new Date().toISOString(), denier, id);
+  if (!row && getGrantRequest(db, id)?.status === 'pending') throw new Error('SQLite did not deny the grant request');
   return (row as ConnectionGrantRequestRow | undefined) ?? null;
 }

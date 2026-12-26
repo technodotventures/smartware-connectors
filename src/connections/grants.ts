@@ -67,10 +67,12 @@ export function createConnectionGrant(db: ConnectorDatabase, input: ConnectionGr
 }
 
 export function revokeConnectionGrant(db: ConnectorDatabase, id: string): ConnectionGrantRow | null {
-  const row = db.prepare(`
+  const changed = db.prepare(`
     UPDATE connection_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING ${columns}
-  `).get(new Date().toISOString(), id) ?? db.prepare(`SELECT ${columns} FROM connection_grants WHERE id = ?`).get(id);
-  return (row as ConnectionGrantRow | undefined) ?? null;
+  `).get(new Date().toISOString(), id);
+  const row = (changed ?? db.prepare(`SELECT ${columns} FROM connection_grants WHERE id = ?`).get(id)) as ConnectionGrantRow | undefined;
+  if (row?.revoked_at === null) throw new Error('SQLite did not revoke the grant');
+  return row ?? null;
 }
 
 export function checkConnectionGrant(

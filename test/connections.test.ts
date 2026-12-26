@@ -138,3 +138,16 @@ test('revocation only updates an active row once', () => {
   db.run("CREATE TRIGGER readonly BEFORE UPDATE ON connection_grants BEGIN SELECT RAISE(ABORT, 'duplicate update'); END");
   expect(revokeConnectionGrant(db, grant.id)).toEqual(revoked);
 });
+
+test('ignored updates cannot report a resolved request or a revoked grant', () => {
+  using db = database();
+  const request = createGrantRequest(db, subject);
+  const grant = createConnectionGrant(db, direct);
+  db.run('CREATE TRIGGER keep_active BEFORE UPDATE ON connection_grants BEGIN SELECT RAISE(IGNORE); END');
+  db.run('CREATE TRIGGER keep_pending BEFORE UPDATE ON connection_grant_requests BEGIN SELECT RAISE(IGNORE); END');
+  expect(() => revokeConnectionGrant(db, grant.id)).toThrow('did not revoke');
+  expect(() => denyGrantRequest(db, request.id, 'owner')).toThrow('did not deny');
+  expect(() => approveGrantRequest(db, request.id, 'owner')).toThrow('changed during approval');
+  expect(getGrantRequest(db, request.id)).toEqual(request);
+  expect(listConnectionGrants(db)).toEqual([grant]);
+});
