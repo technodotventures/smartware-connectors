@@ -1,15 +1,17 @@
-import type Database from 'better-sqlite3';
+type Binding = string | number | null;
 
-/**
- * Create the database tables required by @smartware/connectors.
- *
- * Safe to call multiple times (uses IF NOT EXISTS). Host apps should
- * call this during their database initialization, after creating the
- * SQLite database instance.
- */
-export function ensureConnectorSchema(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS connection_grants (
+/** Synchronous SQLite operations used by the connectors on Bun and Node. */
+export interface ConnectorDatabase {
+  prepare(sql: string): {
+    run(...values: Binding[]): unknown;
+    get(...values: Binding[]): unknown;
+    all(...values: Binding[]): unknown[];
+  };
+  transaction<T>(fn: () => T): { immediate(): T };
+}
+
+const schema = [
+  `CREATE TABLE IF NOT EXISTS connection_grants (
       id              TEXT PRIMARY KEY,
       actor_id        TEXT NOT NULL,
       service_id      TEXT NOT NULL,
@@ -19,11 +21,10 @@ export function ensureConnectorSchema(db: Database.Database): void {
       created_at      TEXT NOT NULL,
       created_by      TEXT NOT NULL,
       note            TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_connection_grants_actor
-      ON connection_grants (actor_id, service_id);
-
-    CREATE TABLE IF NOT EXISTS connection_grant_requests (
+    )`,
+  `CREATE INDEX IF NOT EXISTS idx_connection_grants_actor
+      ON connection_grants (actor_id, service_id)`,
+  `CREATE TABLE IF NOT EXISTS connection_grant_requests (
       id                    TEXT PRIMARY KEY,
       actor_id              TEXT NOT NULL,
       service_id            TEXT NOT NULL,
@@ -35,9 +36,8 @@ export function ensureConnectorSchema(db: Database.Database): void {
       resolved_by           TEXT,
       approved_grant_id     TEXT,
       created_at            TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS mcp_tool_calls (
+    )`,
+  `CREATE TABLE IF NOT EXISTS mcp_tool_calls (
       id            TEXT PRIMARY KEY,
       actor_id      TEXT NOT NULL,
       service_id    TEXT NOT NULL,
@@ -49,10 +49,15 @@ export function ensureConnectorSchema(db: Database.Database): void {
       grant_id      TEXT,
       caller_kind   TEXT NOT NULL,
       observed_at   TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_mcp_tool_calls_actor
-      ON mcp_tool_calls (actor_id, service_id);
-    CREATE INDEX IF NOT EXISTS idx_mcp_tool_calls_observed
-      ON mcp_tool_calls (observed_at DESC);
-  `);
+    )`,
+  `CREATE INDEX IF NOT EXISTS idx_mcp_tool_calls_actor
+      ON mcp_tool_calls (actor_id, service_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_mcp_tool_calls_observed
+      ON mcp_tool_calls (observed_at DESC)`,
+];
+
+export function ensureConnectorSchema(db: ConnectorDatabase): void {
+  db.transaction(() => {
+    for (const statement of schema) db.prepare(statement).run();
+  }).immediate();
 }

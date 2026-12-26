@@ -1,57 +1,62 @@
 export interface McpProviderDef {
-  /** Matches the integration id (e.g. 'google-drive', 'slack'). */
+  /** Must match the integration id. */
   id: string;
-  /** Klavis Docker image (without tag/digest — combined with `digest` at run time). */
+  /** Docker repository without tag or digest. */
   image: string;
-  /**
-   * Content-addressed digest (`sha256:...`). When set, the runtime pulls
-   * `image@digest` — frozen at a known-good version. When omitted, the runtime
-   * falls back to `:latest`, which may shift under us at any docker pull.
-   * Only pin a digest after the provider has been verified end-to-end.
-   */
+  /** Content digest. Custom providers without a pin use the latest tag. */
   digest?: string;
-  /** Port the MCP server listens on inside the container. */
+  /** Docker platform for single-architecture images. */
+  platform?: string;
   containerPort: number;
-  /** Path the MCP StreamableHTTP endpoint is mounted at. */
   mcpPath: string;
 }
 
-const PROVIDERS: McpProviderDef[] = [
-  // Pinned: verified end-to-end against the linked digest.
-  { id: 'google-drive',     image: 'ghcr.io/klavis-ai/google-drive-mcp-server',
-    digest: 'sha256:cb74cecbe98204ceebf8627fa700c9fd83cb0694301445b5d7e8588786f2fd1c',
-    containerPort: 5000, mcpPath: '/mcp/' },
-  { id: 'google-calendar',  image: 'ghcr.io/klavis-ai/google-calendar-mcp-server',
-    digest: 'sha256:c5a79de2fc726b48d214d9c8f5447f3f7e3f9b0bb90e37a8896e3f43c0b2630d',
-    containerPort: 5000, mcpPath: '/mcp/' },
-  // Unpinned: registered but not yet verified. Pin a digest after first successful round-trip.
-  { id: 'gmail',            image: 'ghcr.io/klavis-ai/gmail-mcp-server',            containerPort: 5000, mcpPath: '/mcp/' },
-  { id: 'github',           image: 'ghcr.io/klavis-ai/github-mcp-server',           containerPort: 5000, mcpPath: '/mcp/' },
-  { id: 'slack',            image: 'ghcr.io/klavis-ai/slack-mcp-server',            containerPort: 5000, mcpPath: '/mcp/' },
-  { id: 'notion',           image: 'ghcr.io/klavis-ai/notion-mcp-server',           containerPort: 5000, mcpPath: '/mcp/' },
-  { id: 'linear',           image: 'ghcr.io/klavis-ai/linear-mcp-server',           containerPort: 5000, mcpPath: '/mcp/' },
-  { id: 'gitlab',           image: 'ghcr.io/klavis-ai/gitlab-mcp-server',           containerPort: 5000, mcpPath: '/mcp/' },
-];
+const digests = {
+  'google-drive': 'cb74cecbe98204ceebf8627fa700c9fd83cb0694301445b5d7e8588786f2fd1c',
+  'google-calendar': 'c5a79de2fc726b48d214d9c8f5447f3f7e3f9b0bb90e37a8896e3f43c0b2630d',
+  gmail: 'a0f85aa3b92403bb02a8d9371c4fcb4d0e26af84749c155be644d60eb1503286',
+  github: 'be43b71e36431853ab480c81da4686b9781e24ba8c61caffae293e7f23bdc0c1',
+  slack: '3746abc89bd9b18afaca8bbaad62b8afe9e8230a3487e5b97f2bda4479d9d6d2',
+  notion: '39a0d964510677d87c82db440c5e19dd67ec45ff1e52e1614b7b53e14b042bca',
+  linear: 'd6e45b297b9d4f1d8d8bd3dd1bfa24cd23c001a8a96fa7dc251fccea960a5cb9',
+};
 
-/** Resolves the image reference to use in `docker run`. Digest if pinned, else `:latest`. */
+const providers = new Map<string, McpProviderDef>();
+for (const [id, digest] of Object.entries(digests)) {
+  registerMcpProvider({
+    id, image: `ghcr.io/klavis-ai/${id}-mcp-server`, digest: `sha256:${digest}`,
+    platform: 'linux/amd64', containerPort: 5000, mcpPath: '/mcp/',
+  });
+}
+
 export function imageRef(provider: McpProviderDef): string {
   return provider.digest ? `${provider.image}@${provider.digest}` : `${provider.image}:latest`;
 }
 
 export function listMcpProviders(): McpProviderDef[] {
-  return [...PROVIDERS];
+  return Array.from(providers.values());
 }
 
 export function getMcpProvider(id: string): McpProviderDef | undefined {
-  return PROVIDERS.find(p => p.id === id);
+  return providers.get(id);
 }
 
-/**
- * Register a custom MCP provider at runtime (useful for apps that extend the
- * default Klavis set with their own Docker-based providers).
- */
+export function validateProvider(def: McpProviderDef): void {
+  if (typeof def.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(def.id)) throw new Error('Invalid MCP provider id');
+  if (typeof def.image !== 'string' || !/^(?:[a-z0-9.-]+:[0-9]+\/)?[a-z0-9][a-z0-9._/-]*$/.test(def.image)) {
+    throw new Error('Expected a Docker image repository without a tag or digest');
+  }
+  if (def.platform !== undefined && !/^[a-z0-9]+\/[a-z0-9_]+(?:\/[a-z0-9.]+)?$/.test(def.platform)) {
+    throw new Error('Invalid Docker platform');
+  }
+  if (def.digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(def.digest)) throw new Error('Invalid image digest');
+  if (!Number.isInteger(def.containerPort) || def.containerPort < 1 || def.containerPort > 65535) {
+    throw new Error('Invalid MCP container port');
+  }
+  if (!/^\/(?!\/)[^?#\\\s]*$/.test(def.mcpPath)) throw new Error('Invalid MCP path');
+}
+
 export function registerMcpProvider(def: McpProviderDef): void {
-  const idx = PROVIDERS.findIndex(p => p.id === def.id);
-  if (idx >= 0) PROVIDERS[idx] = def;
-  else PROVIDERS.push(def);
+  validateProvider(def);
+  providers.set(def.id, Object.freeze({ ...def }));
 }

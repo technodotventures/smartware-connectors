@@ -1,10 +1,4 @@
-/**
- * Integration registry — metadata for all known service integrations.
- *
- * Each entry defines the auth flow (OAuth, API key, local, builtin),
- * the OAuth endpoints/scopes, configuration fields, and availability.
- * Apps can extend the registry at runtime via `registerIntegration()`.
- */
+import { credential, tokenExpiry } from './config.js';
 
 export type AuthType = 'oauth' | 'api_key' | 'local' | 'builtin';
 export type IntegrationAvailability = 'ready' | 'config_only' | 'coming_soon';
@@ -38,9 +32,7 @@ export interface IntegrationDef {
   testingNote?: string;
   /** User-facing products grouped behind this integration family. */
   products?: string[];
-  /** Fields required for api_key type */
   fields?: IntegrationField[];
-  /** OAuth endpoints (for oauth type) */
   oauth?: IntegrationOAuth;
   /** Validation URL to test the connection */
   testUrl?: string | ((config: Record<string, string>) => string | undefined);
@@ -52,36 +44,59 @@ export interface IntegrationDef {
   testBody?: (config: Record<string, string>) => string;
 }
 
-/* ── Default registry: OAuth + local + builtin integrations ── */
+function authHeaders(
+  key: 'access_token' | 'api_key',
+  scheme = 'Bearer ',
+  headers: Record<string, string> = {},
+): NonNullable<IntegrationDef['testHeaders']> {
+  return config => {
+    const token = config[key]?.trim();
+    if (!token) throw new Error(`Missing ${key} for connection test`);
+    return { Authorization: scheme + token, ...headers };
+  };
+}
 
-const INTEGRATIONS: IntegrationDef[] = [
-  // ── Builtin ──
+function googleOAuth(scope: string): IntegrationOAuth {
+  return {
+    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: 'https://oauth2.googleapis.com/token',
+    scopes: [`https://www.googleapis.com/auth/${scope}`],
+    extraParams: { access_type: 'offline', prompt: 'consent' },
+  };
+}
+
+function instanceBase(value: string): string {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(url.href)) {
+    throw new Error('Expected an HTTPS instance URL without credentials, query or fragment');
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
+const googleFields = [
+  { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
+  { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
+];
+
+const defaults: IntegrationDef[] = [
   {
     id: 'coffee', name: 'Coffee', authType: 'builtin', availability: 'ready',
     testingNote: 'Ready for Coffee pairing, meeting sync, brief generation, and capture.',
   },
 
-  // ── Local ──
   {
     id: 'local-folders', name: 'Import documents', authType: 'local', availability: 'ready',
-    testingNote: 'Ready for files, local folders, Obsidian vaults, and extracted Notion exports. Other archive importers are labelled individually in Pod.',
+    testingNote: 'Ready for files, local folders, Obsidian vaults, and extracted Notion exports.',
     products: ['Files', 'Obsidian', 'Notion', 'Evernote', 'Apple Notes', 'ChatGPT', 'Claude'],
   },
 
-  // ── OAuth services ──
   {
     id: 'google-drive', name: 'Google Drive', authType: 'oauth',
     availability: 'ready',
     testingNote: 'Ready for picker-based folder selection and folder-scoped import.',
-    oauth: {
-      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
-      tokenUrl: 'https://oauth2.googleapis.com/token',
-      scopes: ['https://www.googleapis.com/auth/drive.file'],
-      extraParams: { access_type: 'offline', prompt: 'consent' },
-    },
+    oauth: googleOAuth('drive.file'),
     fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
+      ...googleFields,
       { key: 'picker_api_key', label: 'Picker API Key', placeholder: 'Google Cloud API Key (Picker)' },
       { key: 'picker_app_id', label: 'Picker App ID', placeholder: 'GCP project number' },
     ],
@@ -90,31 +105,15 @@ const INTEGRATIONS: IntegrationDef[] = [
     id: 'google-calendar', name: 'Google Calendar', authType: 'oauth',
     availability: 'ready',
     testingNote: 'Connect to import events, meeting context, and scheduling data.',
-    oauth: {
-      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
-      tokenUrl: 'https://oauth2.googleapis.com/token',
-      scopes: ['https://www.googleapis.com/auth/calendar.readonly'],
-      extraParams: { access_type: 'offline', prompt: 'consent' },
-    },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
-    ],
+    oauth: googleOAuth('calendar.readonly'),
+    fields: googleFields,
   },
   {
     id: 'gmail', name: 'Email', authType: 'oauth',
     availability: 'ready',
-    testingNote: 'Google and iCloud accounts with thread-aware, signal-based memory.',
-    oauth: {
-      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
-      tokenUrl: 'https://oauth2.googleapis.com/token',
-      scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
-      extraParams: { access_type: 'offline', prompt: 'consent' },
-    },
-    fields: [
-      { key: 'client_id', label: 'Client ID', placeholder: 'Google OAuth Client ID' },
-      { key: 'client_secret', label: 'Client Secret', placeholder: 'Google OAuth Client Secret', secret: true },
-    ],
+    testingNote: 'Import Gmail messages and conversation threads.',
+    oauth: googleOAuth('gmail.readonly'),
+    fields: googleFields,
   },
   {
     id: 'github', name: 'GitHub', authType: 'oauth',
@@ -130,7 +129,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client Secret', placeholder: 'GitHub OAuth App Client Secret', secret: true },
     ],
     testUrl: 'https://api.github.com/user',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}`, Accept: 'application/vnd.github+json' }),
+    testHeaders: authHeaders('access_token', 'Bearer ', { Accept: 'application/vnd.github+json' }),
   },
   {
     id: 'slack', name: 'Slack', authType: 'oauth',
@@ -184,7 +183,6 @@ const INTEGRATIONS: IntegrationDef[] = [
       authorizeUrl: 'https://gitlab.com/oauth/authorize',
       tokenUrl: 'https://gitlab.com/oauth/token',
       scopes: ['read_api', 'read_user', 'read_repository'],
-      extraParams: { grant_type: 'authorization_code' },
     },
     fields: [
       { key: 'client_id', label: 'Application ID', placeholder: 'GitLab OAuth Application ID' },
@@ -192,12 +190,9 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'gitlab_url', label: 'GitLab URL (self-hosted)', placeholder: 'https://gitlab.com' },
     ],
     testUrl: 'https://gitlab.com/api/v4/user',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
 
-  // ── Beta source families ──
-  // These share the generic configure/connect/test/disconnect contract. Some
-  // use OAuth while providers with first-party personal tokens use api_key.
   {
     id: 'microsoft-365', name: 'Microsoft 365', authType: 'oauth', availability: 'ready',
     testingNote: 'Beta connection through Microsoft Graph for mail, calendar, files, sites, and team conversations.',
@@ -213,7 +208,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Microsoft Entra client secret', secret: true },
     ],
     testUrl: 'https://graph.microsoft.com/v1.0/me',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'dropbox', name: 'Dropbox', authType: 'oauth', availability: 'ready',
@@ -230,7 +225,7 @@ const INTEGRATIONS: IntegrationDef[] = [
     ],
     testUrl: 'https://api.dropboxapi.com/2/users/get_current_account',
     testMethod: 'POST',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}`, 'content-type': 'application/json' }),
+    testHeaders: authHeaders('access_token', 'Bearer ', { 'content-type': 'application/json' }),
     testBody: () => 'null',
   },
   {
@@ -246,7 +241,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Box OAuth client secret', secret: true },
     ],
     testUrl: 'https://api.box.com/2.0/users/me',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'asana', name: 'Asana', authType: 'api_key', availability: 'ready',
@@ -255,7 +250,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Personal access token', placeholder: 'Asana personal access token', secret: true },
     ],
     testUrl: 'https://app.asana.com/api/1.0/users/me',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'clickup', name: 'ClickUp', authType: 'api_key', availability: 'ready',
@@ -264,7 +259,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Personal API token', placeholder: 'ClickUp personal API token', secret: true },
     ],
     testUrl: 'https://api.clickup.com/api/v2/user',
-    testHeaders: (c) => ({ Authorization: c.api_key }),
+    testHeaders: authHeaders('api_key', ''),
   },
   {
     id: 'monday', name: 'monday.com', authType: 'api_key', availability: 'ready',
@@ -274,7 +269,7 @@ const INTEGRATIONS: IntegrationDef[] = [
     ],
     testUrl: 'https://api.monday.com/v2',
     testMethod: 'POST',
-    testHeaders: (c) => ({ Authorization: c.api_key, 'content-type': 'application/json' }),
+    testHeaders: authHeaders('api_key', '', { 'content-type': 'application/json' }),
     testBody: () => JSON.stringify({ query: 'query { me { id name } }' }),
   },
   {
@@ -283,8 +278,8 @@ const INTEGRATIONS: IntegrationDef[] = [
     fields: [
       { key: 'api_key', label: 'API key', placeholder: 'pplx-...', secret: true },
     ],
-    testUrl: 'https://api.perplexity.ai/models',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testUrl: 'https://api.perplexity.ai/v1/models',
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'canva', name: 'Canva', authType: 'oauth', availability: 'ready',
@@ -301,7 +296,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Canva integration client secret', secret: true },
     ],
     testUrl: 'https://api.canva.com/rest/v1/users/me/profile',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'airtable', name: 'Airtable', authType: 'api_key', availability: 'ready',
@@ -310,7 +305,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Personal access token', placeholder: 'pat...', secret: true },
     ],
     testUrl: 'https://api.airtable.com/v0/meta/whoami',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'miro', name: 'Miro', authType: 'oauth', availability: 'ready',
@@ -325,7 +320,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Miro app client secret', secret: true },
     ],
     testUrl: 'https://api.miro.com/v2/boards?limit=1',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'atlassian', name: 'Atlassian', authType: 'oauth', availability: 'ready',
@@ -343,7 +338,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_secret', label: 'Client secret', placeholder: 'Atlassian OAuth client secret', secret: true },
     ],
     testUrl: 'https://api.atlassian.com/oauth/token/accessible-resources',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'hubspot', name: 'HubSpot', authType: 'api_key', availability: 'ready',
@@ -352,7 +347,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Private app access token', placeholder: 'pat-...', secret: true },
     ],
     testUrl: 'https://api.hubapi.com/crm/v3/objects/contacts?limit=1&archived=false',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'salesforce', name: 'Salesforce', authType: 'oauth', availability: 'ready',
@@ -366,8 +361,8 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'client_id', label: 'Consumer key', placeholder: 'Salesforce connected app consumer key' },
       { key: 'client_secret', label: 'Consumer secret', placeholder: 'Salesforce connected app consumer secret', secret: true },
     ],
-    testUrl: (c) => c.instance_url ? `${c.instance_url.replace(/\/$/, '')}/services/oauth2/userinfo` : undefined,
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.access_token}` }),
+    testUrl: (c) => c.instance_url ? `${instanceBase(c.instance_url)}/services/oauth2/userinfo` : undefined,
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'attio', name: 'Attio', authType: 'api_key', availability: 'ready',
@@ -376,7 +371,7 @@ const INTEGRATIONS: IntegrationDef[] = [
       { key: 'api_key', label: 'Access token', placeholder: 'Attio access token', secret: true },
     ],
     testUrl: 'https://api.attio.com/v2/self',
-    testHeaders: (c) => ({ Authorization: `Bearer ${c.api_key}` }),
+    testHeaders: authHeaders('api_key'),
   },
   {
     id: 'clay', name: 'Clay', authType: 'api_key', availability: 'ready',
@@ -387,63 +382,60 @@ const INTEGRATIONS: IntegrationDef[] = [
   },
 ];
 
-/* ── Public API ── */
+const integrations = new Map(defaults.map(def => [def.id, def]));
 
-/** Get the full list of registered integrations. */
+function copyIntegration(def: IntegrationDef): IntegrationDef {
+  const { testHeaders, testBody, testUrl, ...data } = def;
+  return { ...structuredClone(data), testHeaders, testBody, testUrl };
+}
+
 export function listIntegrations(): IntegrationDef[] {
-  return [...INTEGRATIONS];
+  return Array.from(integrations.values(), copyIntegration);
 }
 
-/** Look up an integration by id. */
-export function getIntegration(id: string): IntegrationDef | undefined {
-  return INTEGRATIONS.find(i => i.id === id);
+export function getIntegration(id: string, config?: Record<string, unknown>): IntegrationDef | undefined {
+  const def = integrations.get(id);
+  if (!def) return undefined;
+  const copy = copyIntegration(def);
+  if (id === 'gitlab' && copy.oauth && config?.gitlab_url) {
+    if (typeof config.gitlab_url !== 'string') throw new Error('Invalid GitLab instance URL');
+    const base = instanceBase(config.gitlab_url);
+    copy.oauth.authorizeUrl = `${base}/oauth/authorize`;
+    copy.oauth.tokenUrl = `${base}/oauth/token`;
+    copy.testUrl = `${base}/api/v4/user`;
+  }
+  return copy;
 }
 
-/**
- * Register a custom integration at runtime. Apps can call this to add
- * their own providers (e.g. AI services, custom OAuth apps) beyond the
- * default set. If an integration with the same id already exists, it is
- * replaced.
- */
 export function registerIntegration(def: IntegrationDef): void {
-  const idx = INTEGRATIONS.findIndex(i => i.id === def.id);
-  if (idx >= 0) INTEGRATIONS[idx] = def;
-  else INTEGRATIONS.push(def);
+  integrations.set(def.id, copyIntegration(def));
 }
 
-/**
- * Compute public-facing connection status for an integration given its
- * stored config. Does NOT expose secrets — just status, timing, scope info.
- */
 export function integrationPublicStatus(
   def: IntegrationDef,
   config: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (def.authType === 'builtin') return { status: 'active' };
-  if (def.authType === 'local') return { status: 'active' };
-
-  if (def.authType === 'oauth') {
-    const connected = Boolean(config.refresh_token || config.access_token);
-    const configured = Boolean(config.client_id && config.client_secret);
-    const expectedScope = def.oauth?.scopes.join(' ');
-    const grantedScope = typeof config.granted_scope === 'string' ? config.granted_scope : undefined;
-    const scope_mismatch = connected && expectedScope && grantedScope ? grantedScope !== expectedScope : false;
-    return {
-      status: connected ? 'active' : configured ? 'configured' : 'disconnected',
-      connected_at: config.connected_at,
-      expected_scope: expectedScope,
-      granted_scope: grantedScope,
-      scope_mismatch: scope_mismatch || undefined,
-    };
-  }
-
+  if (def.authType === 'builtin' || def.authType === 'local') return { status: 'active' };
   if (def.authType === 'api_key') {
-    const hasKey = def.fields?.some(f => f.secret && config[f.key]);
-    const hasAnyField = def.fields?.some(f => config[f.key]);
-    return {
-      status: hasKey || hasAnyField ? 'active' : 'disconnected',
-    };
+    const keys = def.fields?.filter(field => field.secret).map(field => field.key);
+    const active = (keys?.length ? keys : ['api_key']).every(key => credential(config[key]));
+    return { status: active ? 'active' : 'disconnected' };
   }
 
-  return { status: 'disconnected' };
+  const configured = Boolean(credential(config.client_id) && credential(config.client_secret));
+  const valid = tokenExpiry(config.expires_at) > Date.now();
+  const refreshable = configured && credential(config.refresh_token) &&
+    (def.id !== 'gitlab' || credential(config.redirect_uri));
+  const connected = Boolean((valid && credential(config.access_token)) || refreshable);
+  const grantedScope = typeof config.granted_scope === 'string' ? config.granted_scope : undefined;
+  const granted = new Set(grantedScope?.split(/[\s,]+/));
+  const missing = def.oauth?.scopes.some(scope => !granted.has(scope));
+  return {
+    status: connected ? 'active' : configured ? 'configured' : 'disconnected',
+    connected_at: typeof config.connected_at === 'string' || typeof config.connected_at === 'number'
+      ? config.connected_at : undefined,
+    expected_scope: def.oauth?.scopes.join(' '),
+    granted_scope: grantedScope,
+    scope_mismatch: (connected && grantedScope !== undefined && missing) || undefined,
+  };
 }

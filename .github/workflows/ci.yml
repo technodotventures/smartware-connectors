@@ -20,37 +20,49 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
+        node-version: [22, 24, 26]
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           package-manager-cache: false
 
-      - name: Install locked dependencies
-        run: npm ci
-
-      - name: Verify native SQLite runtime
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun audit --production --audit-level=low
+      - run: bun run typecheck
+      - name: Build the public entry points and lint source and consumers
+        run: bun run lint
+      - run: bun test
+      - name: Verify Node package imports and native SQLite
+        run: node test/consumer.mjs
+      - name: Exercise a real Docker container and MCP session
+        if: matrix.node-version == 26
         run: |
-          node --input-type=module -e "const { default: Database } = await import('better-sqlite3'); const db = new Database(':memory:'); db.close()"
-
-      - name: Reject production vulnerabilities
-        run: npm audit --omit=dev --audit-level=low
-
-      - name: Type-check connectors
-        run: npm run typecheck
-
-      - name: Build connectors
-        run: npm run build
-
-      - name: Verify published package surface
-        if: matrix.node-version == 24
+          fixture="$(mktemp -d)"
+          bun build test/mcp-server.ts --target=bun --outfile "$fixture/server.js"
+          docker build --tag smartware-mcp-test -f - "$fixture" <<'DOCKERFILE'
+          FROM oven/bun:1.5.0
+          COPY server.js /server.js
+          CMD ["bun", "/server.js", "http"]
+          DOCKERFILE
+          bun test/docker-live.ts
+      - name: Compile and run all entry points from a clean tarball install
+        if: matrix.node-version == 26
         run: |
-          package_tarball="$(npm pack --silent)"
-          tar -tf "$package_tarball" | grep -Fx 'package/dist/index.js'
-          tar -tf "$package_tarball" | grep -Fx 'package/dist/index.d.ts'
+          consumer="$(mktemp -d)"
+          bun pm pack --ignore-scripts --filename "$consumer/connectors.tgz"
+          cd "$consumer"
+          echo '{"private":true,"type":"module"}' > package.json
+          bun add --ignore-scripts ./connectors.tgz
+          for entry in '' /connections /mcp-clients /mcp; do
+            echo "import '@technodotventures/smartware-connectors$entry';" >> consumer.ts
+          done
+          "$GITHUB_WORKSPACE/node_modules/.bin/tsc" --module nodenext --target es2023 --strict --noUncheckedSideEffectImports consumer.ts
+          bun ./consumer.js
+          node ./consumer.js
