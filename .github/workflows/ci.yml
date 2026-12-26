@@ -36,9 +36,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun audit --production --audit-level=low
       - run: bun run typecheck
-      - run: bun run lint
+      - name: Build the public entry points and lint source and consumers
+        run: bun run lint
       - run: bun test
-      - run: bun run build
       - name: Verify Node package imports and native SQLite
         run: node test/consumer.mjs
       - name: Exercise a real Docker container and MCP session

@@ -14,7 +14,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --type-aware --deny-warnings src test",
+    "lint": "bun run build && oxlint --type-aware --deny-warnings src test",
     "test": "bun test",
     "prepack": "bun run build"
   },
