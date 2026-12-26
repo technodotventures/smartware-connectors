@@ -11,10 +11,13 @@ for (const entry of [connections, clients, external]) {
 
 const db = new Database(':memory:');
 try {
+  db.defaultSafeIntegers(true);
   connectors.ensureConnectorSchema(db);
-  const request = connections.createGrantRequest(db, { actor_id: 'user', service_id: 'github' });
+  const expires = Date.now() + 60_000;
+  const request = connections.createGrantRequest(db, { actor_id: 'user', service_id: 'github', requested_expires_at: expires });
   const approval = connections.approveGrantRequest(db, request.id, 'admin');
   assert.ok(approval);
+  assert.equal(approval.grant.expires_at, expires);
   assert.deepEqual(connections.checkConnectionGrant(db, 'user', 'github', 'search'), approval.grant);
 } finally {
   db.close();

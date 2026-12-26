@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import type { ConnectorDatabase } from '../schema.js';
-import { where, validateExpiry } from './query.js';
+import { inserted, validateExpiry, validateGrantTarget, where } from './query.js';
+
+const columns = `id, actor_id, service_id, tool_pattern,
+  CAST(expires_at AS REAL) AS expires_at, revoked_at, created_at, created_by, note`;
 
 export interface ConnectionGrantRow {
   id: string;
@@ -45,25 +48,28 @@ export function listConnectionGrants(
   filter: { actor_id?: string; service_id?: string } = {},
 ): ConnectionGrantRow[] {
   const { sql, values } = where({ 'actor_id = ?': filter.actor_id, 'service_id = ?': filter.service_id });
-  return db.prepare(`SELECT * FROM connection_grants ${sql} ORDER BY created_at DESC, rowid DESC`)
+  return db.prepare(`SELECT ${columns} FROM connection_grants ${sql} ORDER BY created_at DESC, rowid DESC`)
     .all(...values) as ConnectionGrantRow[];
 }
 
 export function createConnectionGrant(db: ConnectorDatabase, input: ConnectionGrantInput): ConnectionGrantRow {
-  return db.prepare(`
+  validateGrantTarget(input.actor_id, input.service_id, input.tool_pattern);
+  if (!input.created_by.trim()) throw new TypeError('Grant creator is required');
+  const row = db.prepare(`
     INSERT INTO connection_grants (id, actor_id, service_id, tool_pattern, expires_at, created_at, created_by, note)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${columns}
   `).get(
     `cgrant_${crypto.randomBytes(12).toString('base64url')}`,
     input.actor_id, input.service_id, input.tool_pattern ?? '*', validateExpiry(input.expires_at),
     new Date().toISOString(), input.created_by, input.note ?? null,
-  ) as ConnectionGrantRow;
+  );
+  return inserted<ConnectionGrantRow>(row);
 }
 
 export function revokeConnectionGrant(db: ConnectorDatabase, id: string): ConnectionGrantRow | null {
   const row = db.prepare(`
-    UPDATE connection_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? RETURNING *
-  `).get(new Date().toISOString(), id);
+    UPDATE connection_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING ${columns}
+  `).get(new Date().toISOString(), id) ?? db.prepare(`SELECT ${columns} FROM connection_grants WHERE id = ?`).get(id);
   return (row as ConnectionGrantRow | undefined) ?? null;
 }
 
@@ -73,8 +79,9 @@ export function checkConnectionGrant(
   serviceId: string,
   toolName: string,
 ): ConnectionGrantRow | null {
+  if (!actorId.trim() || !serviceId.trim() || !toolName.trim()) return null;
   const grants = db.prepare(`
-    SELECT * FROM connection_grants
+    SELECT ${columns} FROM connection_grants
     WHERE actor_id = ? AND service_id = ? AND revoked_at IS NULL
       AND (expires_at IS NULL OR (typeof(expires_at) = 'integer' AND expires_at > ?))
     ORDER BY created_at DESC, rowid DESC

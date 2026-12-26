@@ -92,3 +92,49 @@ test('audit queries are deterministic, bounded and omit argument values', () => 
   expect(listMcpCalls(db, { actor_id: '' })).toEqual([]);
   expect(listMcpCalls(db, { limit: NaN })).toHaveLength(2);
 });
+
+test('safe integer mode preserves numeric timestamps and omits host-only columns', () => {
+  using db = new Database(':memory:', { safeIntegers: true, strict: true });
+  ensureConnectorSchema(db);
+  db.run("ALTER TABLE connection_grants ADD COLUMN internal TEXT DEFAULT 'private'");
+  const expiry = Date.now() + 60_000;
+  const request = createGrantRequest(db, { ...subject, requested_expires_at: expiry });
+  expect(request.requested_expires_at).toBe(expiry);
+  const result = approveGrantRequest(db, request.id, 'admin');
+  expect(result?.grant.expires_at).toBe(expiry);
+  expect(checkConnectionGrant(db, 'alice', 'github', 'read')).toEqual(result!.grant);
+  expect(listConnectionGrants(db)[0]).not.toHaveProperty('internal');
+  expect(revokeConnectionGrant(db, result!.grant.id)?.expires_at).toBe(expiry);
+  const entry = recordMcpCall(db, {
+    ...subject, caller_kind: 'client', status: 'ok', duration_ms: 7, tool_name: 'read', args: null,
+  });
+  expect(entry.duration_ms).toBe(7);
+  expect(listMcpCalls(db)[0]?.duration_ms).toBe(7);
+  // The same instant represented in another timezone must be included.
+  const local = new Date(Date.parse(entry.observed_at) + 3_600_000).toISOString().replace('Z', '+01:00');
+  expect(listMcpCalls(db, { since: local })).toEqual([entry]);
+});
+
+test('blank identities and ignored inserts cannot produce a usable grant', () => {
+  using db = database();
+  expect(() => createGrantRequest(db, { ...subject, actor_id: ' ' })).toThrow();
+  expect(() => createConnectionGrant(db, { ...direct, service_id: '' })).toThrow();
+  expect(() => createConnectionGrant(db, { ...direct, tool_pattern: ' ' })).toThrow();
+  const request = createGrantRequest(db, subject);
+  expect(() => approveGrantRequest(db, request.id, '')).toThrow();
+  expect(() => denyGrantRequest(db, request.id, '')).toThrow();
+  db.run('CREATE TRIGGER ignore_grant BEFORE INSERT ON connection_grants BEGIN SELECT RAISE(IGNORE); END');
+  expect(() => createConnectionGrant(db, direct)).toThrow('did not insert');
+  expect(() => approveGrantRequest(db, request.id, 'owner')).toThrow('did not insert');
+  expect(getGrantRequest(db, request.id)?.status).toBe('pending');
+  expect(listConnectionGrants(db)).toEqual([]);
+});
+
+test('revocation only updates an active row once', () => {
+  using db = database();
+  const grant = createConnectionGrant(db, direct);
+  expect(checkConnectionGrant(db, 'alice', 'github', '')).toBeNull();
+  const revoked = revokeConnectionGrant(db, grant.id);
+  db.run("CREATE TRIGGER readonly BEFORE UPDATE ON connection_grants BEGIN SELECT RAISE(ABORT, 'duplicate update'); END");
+  expect(revokeConnectionGrant(db, grant.id)).toEqual(revoked);
+});

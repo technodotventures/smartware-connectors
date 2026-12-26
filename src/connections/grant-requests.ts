@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import type { ConnectorDatabase } from '../schema.js';
-import { where, validateExpiry } from './query.js';
+import { inserted, validateExpiry, validateGrantTarget, where } from './query.js';
 
 import { createConnectionGrant, type ConnectionGrantRow } from './grants.js';
+
+const columns = `id, actor_id, service_id, tool_pattern, reason,
+  CAST(requested_expires_at AS REAL) AS requested_expires_at, status, resolved_at, resolved_by, approved_grant_id, created_at`;
 
 export type GrantRequestStatus = 'pending' | 'approved' | 'denied';
 
@@ -29,14 +32,16 @@ export interface ConnectionGrantRequestInput {
 }
 
 export function createGrantRequest(db: ConnectorDatabase, input: ConnectionGrantRequestInput): ConnectionGrantRequestRow {
-  return db.prepare(`
+  validateGrantTarget(input.actor_id, input.service_id, input.tool_pattern);
+  const row = db.prepare(`
     INSERT INTO connection_grant_requests
       (id, actor_id, service_id, tool_pattern, reason, requested_expires_at, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *
+    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING ${columns}
   `).get(
     `cgreq_${crypto.randomBytes(10).toString('base64url')}`, input.actor_id, input.service_id,
     input.tool_pattern ?? '*', input.reason ?? null, validateExpiry(input.requested_expires_at), new Date().toISOString(),
-  ) as ConnectionGrantRequestRow;
+  );
+  return inserted<ConnectionGrantRequestRow>(row);
 }
 
 export function listGrantRequests(
@@ -44,12 +49,12 @@ export function listGrantRequests(
   filter: { status?: GrantRequestStatus; actor_id?: string } = {},
 ): ConnectionGrantRequestRow[] {
   const { sql, values } = where({ 'status = ?': filter.status, 'actor_id = ?': filter.actor_id });
-  return db.prepare(`SELECT * FROM connection_grant_requests ${sql} ORDER BY created_at DESC, rowid DESC`)
+  return db.prepare(`SELECT ${columns} FROM connection_grant_requests ${sql} ORDER BY created_at DESC, rowid DESC`)
     .all(...values) as ConnectionGrantRequestRow[];
 }
 
 export function getGrantRequest(db: ConnectorDatabase, id: string): ConnectionGrantRequestRow | null {
-  const row = db.prepare('SELECT * FROM connection_grant_requests WHERE id = ?').get(id);
+  const row = db.prepare(`SELECT ${columns} FROM connection_grant_requests WHERE id = ?`).get(id);
   return (row as ConnectionGrantRequestRow | undefined) ?? null;
 }
 
@@ -78,7 +83,7 @@ export function approveGrantRequest(
     const request = db.prepare(`
       UPDATE connection_grant_requests
       SET status = 'approved', resolved_at = ?, resolved_by = ?, approved_grant_id = ?
-      WHERE id = ? AND status = 'pending' RETURNING *
+      WHERE id = ? AND status = 'pending' RETURNING ${columns}
     `).get(new Date().toISOString(), approver, grant.id, id) as ConnectionGrantRequestRow | undefined;
     if (!request) throw new Error('Grant request changed during approval');
     return { request, grant };
@@ -86,9 +91,10 @@ export function approveGrantRequest(
 }
 
 export function denyGrantRequest(db: ConnectorDatabase, id: string, denier: string): ConnectionGrantRequestRow | null {
+  if (!denier.trim()) throw new TypeError('Grant request denier is required');
   const row = db.prepare(`
     UPDATE connection_grant_requests SET status = 'denied', resolved_at = ?, resolved_by = ?
-    WHERE id = ? AND status = 'pending' RETURNING *
+    WHERE id = ? AND status = 'pending' RETURNING ${columns}
   `).get(new Date().toISOString(), denier, id);
   return (row as ConnectionGrantRequestRow | undefined) ?? null;
 }

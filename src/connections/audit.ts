@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import type { ConnectorDatabase } from '../schema.js';
-import { where } from './query.js';
+import { inserted, where } from './query.js';
+
+const columns = `id, actor_id, service_id, tool_name, args_summary, status, error_kind,
+  CAST(duration_ms AS REAL) AS duration_ms, grant_id, caller_kind, observed_at`;
 
 export type CallerKind = 'owner' | 'client' | 'unauthenticated';
 export type CallStatus = 'ok' | 'error';
@@ -58,25 +61,31 @@ function summarizeArgs(args: unknown): string | null {
 }
 
 export function recordMcpCall(db: ConnectorDatabase, input: RecordMcpCallInput): McpCallAuditEntry {
-  return db.prepare(`
+  if (!Number.isFinite(input.duration_ms) || input.duration_ms < 0) {
+    throw new RangeError('Expected a finite nonnegative duration');
+  }
+  const row = db.prepare(`
     INSERT INTO mcp_tool_calls
       (id, actor_id, service_id, tool_name, args_summary, status, error_kind, duration_ms, grant_id, caller_kind, observed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${columns}
   `).get(
     `mcall_${crypto.randomBytes(10).toString('base64url')}`, input.actor_id, input.service_id,
     input.tool_name, summarizeArgs(input.args), input.status, input.error_kind ?? null, input.duration_ms,
     input.grant_id ?? null, input.caller_kind, new Date().toISOString(),
-  ) as McpCallAuditEntry;
+  );
+  return inserted<McpCallAuditEntry>(row);
 }
 
 export function listMcpCalls(db: ConnectorDatabase, filter: AuditQueryFilter = {}): McpCallAuditEntry[] {
+  const since = filter.since === undefined ? undefined : new Date(filter.since).toISOString();
   const { sql, values } = where({
     'actor_id = ?': filter.actor_id,
     'service_id = ?': filter.service_id,
     'status = ?': filter.status,
-    'observed_at >= ?': filter.since,
+    'observed_at >= ?': since,
   });
-  const limit = Number.isFinite(filter.limit) ? Math.max(1, Math.min(500, Math.trunc(filter.limit!))) : 100;
-  return db.prepare(`SELECT * FROM mcp_tool_calls ${sql} ORDER BY observed_at DESC, rowid DESC LIMIT ?`)
+  const requested = filter.limit ?? 100;
+  const limit = Number.isFinite(requested) ? Math.max(1, Math.min(500, Math.trunc(requested))) : 100;
+  return db.prepare(`SELECT ${columns} FROM mcp_tool_calls ${sql} ORDER BY observed_at DESC, rowid DESC LIMIT ?`)
     .all(...values, limit) as McpCallAuditEntry[];
 }
