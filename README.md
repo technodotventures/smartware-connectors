@@ -72,7 +72,7 @@ export const shutdown = () => shutdownMcpClients(env);
 
 - Use `listIntegrations()` for service metadata. `registerIntegration()` adds or replaces a definition. Refresh uses its OAuth token URL unless the host supplies an explicit `registerTokenEndpoint()` override.
 - For GitLab, persist the original `redirect_uri`. For self-managed instances, set `gitlab_url` to the trusted HTTPS base URL and pass the config to `getIntegration('gitlab', config)` when building the authorization and validation requests.
-- `getFreshAccessToken()` refreshes within one minute of expiry when refresh credentials are available. Concurrent refreshes share a request within a process. Writes replace private JSON files atomically. Give each data directory a single writer process and restrict access to it. Credentials are stored in plaintext with file mode `0600`.
+- `getFreshAccessToken()` refreshes within one minute of expiry when refresh credentials are available. For short-lived tokens the window is capped at 10% of their lifetime. Concurrent refreshes for identical credentials share a request within a process. Writes replace private JSON files atomically. Give each data directory a single writer process and restrict access to it. Credentials are stored in plaintext with file mode `0600`.
 - Use the names and input schemas from `listMcpTools()` when calling `callMcpTool(env, providerId, toolName, args)`. Missing tools and execution failures raise distinct errors.
 
 ### Docker providers

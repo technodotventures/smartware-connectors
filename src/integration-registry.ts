@@ -424,7 +424,9 @@ export function integrationPublicStatus(
 
   const configured = Boolean(credential(config.client_id) && credential(config.client_secret));
   const valid = tokenExpiry(config.expires_at) > Date.now();
-  const connected = Boolean((valid && credential(config.access_token)) || (configured && credential(config.refresh_token)));
+  const refreshable = configured && credential(config.refresh_token) &&
+    (def.id !== 'gitlab' || credential(config.redirect_uri));
+  const connected = Boolean((valid && credential(config.access_token)) || refreshable);
   const grantedScope = typeof config.granted_scope === 'string' ? config.granted_scope : undefined;
   const granted = new Set(grantedScope?.split(/[\s,]+/));
   const missing = def.oauth?.scopes.some(scope => !granted.has(scope));

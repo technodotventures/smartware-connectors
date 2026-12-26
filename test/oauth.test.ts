@@ -127,3 +127,55 @@ test('GitLab uses the configured instance consistently and includes the original
   expect(await getFreshAccessToken(env, 'gitlab')).toBe('fresh');
   expect(redirects).toEqual([redirect]);
 });
+
+test('a reconnected account does not wait for or inherit an older refresh', async () => {
+  using env = environment();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  using server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch() {
+      started.resolve();
+      await finish.promise;
+      return Response.json({ access_token: 'stale' });
+    },
+  });
+  registerTokenEndpoint('reconnect', server.url.href);
+  await writeIntegrationConfig(env, 'reconnect', credentials);
+  const stale = getFreshAccessToken(env, 'reconnect');
+  try {
+    await started.promise;
+    await writeIntegrationConfig(env, 'reconnect', { access_token: 'replacement' });
+    expect(await getFreshAccessToken(env, 'reconnect')).toBe('replacement');
+  } finally {
+    finish.resolve();
+    await expect(stale).rejects.toThrow('changed');
+  }
+  expect(await readIntegrationConfig(env, 'reconnect')).toEqual({ access_token: 'replacement' });
+});
+
+test('the refresh window does not invalidate usable credentials without a refresh endpoint or callback', async () => {
+  using env = environment();
+  const stored = { ...credentials, expires_at: Date.now() + 30_000, access_token: 'usable' };
+  for (const id of ['unregistered', 'gitlab']) {
+    await writeIntegrationConfig(env, id, stored);
+    expect(await getFreshAccessToken(env, id)).toBe('usable');
+  }
+});
+
+test('short-lived tokens can be reused instead of rotating on every call', async () => {
+  using env = environment();
+  let refreshes = 0;
+  using server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch() {
+      refreshes++;
+      return Response.json({ access_token: 'brief', expires_in: 30 });
+    },
+  });
+  registerTokenEndpoint('brief', server.url.href);
+  await writeIntegrationConfig(env, 'brief', credentials);
+  expect(await getFreshAccessToken(env, 'brief')).toBe('brief');
+  expect(await getFreshAccessToken(env, 'brief')).toBe('brief');
+  expect(refreshes).toBe(1);
+});
