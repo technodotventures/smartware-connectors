@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isAnyArrayBuffer } from 'node:util/types';
 import type { ConnectorDatabase } from '../schema.js';
 import { inserted, where } from './query.js';
 
@@ -56,12 +57,14 @@ function summarizeArgs(args: unknown): string | null {
   if (args == null) return null;
   if (Array.isArray(args)) return `array(${args.length})`;
   if (typeof args !== 'object') return typeof args;
+  if (ArrayBuffer.isView(args) || isAnyArrayBuffer(args)) return `binary(${args.byteLength})`;
   const summary = Object.keys(args).join(', ');
-  return summary.length > 200 ? summary.slice(0, 199) + '…' : summary;
+  if (summary.length <= 200) return summary;
+  return summary.slice(0, 199).replace(/[\uD800-\uDBFF]$/, '') + '…';
 }
 
 export function recordMcpCall(db: ConnectorDatabase, input: RecordMcpCallInput): McpCallAuditEntry {
-  if (![input.actor_id, input.service_id, input.tool_name].every(value => value.isWellFormed())) {
+  if (![input.actor_id, input.service_id, input.tool_name, input.grant_id ?? ''].every(value => value.isWellFormed())) {
     throw new TypeError('Invalid Unicode in audit identity');
   }
   if (!Number.isFinite(input.duration_ms) || input.duration_ms < 0) {

@@ -56,6 +56,17 @@ test('a failed approval rolls back both the grant and the request change', () =>
   expect(getGrantRequest(db, request.id)).toEqual(request);
 });
 
+test('approval never treats a malformed stored expiry as a future timestamp', () => {
+  using db = database();
+  const request = createGrantRequest(db, subject);
+  const expiry = Date.now() + 60_000;
+  db.run('UPDATE connection_grant_requests SET requested_expires_at = ?', [`${expiry}ms`]);
+  expect(() => approveGrantRequest(db, request.id, 'admin')).toThrow('expiry');
+  expect(getGrantRequest(db, request.id)?.status).toBe('pending');
+  expect(listConnectionGrants(db)).toEqual([]);
+  expect(approveGrantRequest(db, request.id, 'admin', { expires_at: expiry })?.grant.expires_at).toBe(expiry);
+});
+
 test('actor, service, expiry, literal segments and revocation all constrain access', () => {
   using db = database();
   expect(() => createConnectionGrant(db, { ...direct, expires_at: NaN })).toThrow(RangeError);
@@ -91,6 +102,29 @@ test('audit queries are deterministic, bounded and omit argument values', () => 
   expect(listMcpCalls(db, { ...subject, since: call.observed_at, status: 'ok' })).toEqual([call]);
   expect(listMcpCalls(db, { actor_id: '' })).toEqual([]);
   expect(listMcpCalls(db, { limit: NaN })).toHaveLength(2);
+  expect(recordMcpCall(db, { ...input, args: Buffer.from('secret') }).args_summary).toBe('binary(6)');
+  const prefix = 'a'.repeat(198);
+  const long = recordMcpCall(db, { ...input, args: { [prefix + '🦉x']: 'secret' } });
+  expect(long.args_summary).toBe(prefix + '…');
+});
+
+test('schema upgrades preserve audit rows and unrelated host indexes', () => {
+  using db = database();
+  const call = recordMcpCall(db, {
+    ...subject, tool_name: 'read', args: null, caller_kind: 'client', status: 'ok', duration_ms: 1,
+  });
+  db.run('DROP INDEX idx_mcp_tool_calls_actor_time');
+  db.run(`CREATE INDEX idx_mcp_tool_calls_actor
+      ON mcp_tool_calls (actor_id, service_id)`);
+  const index = (name: string) => db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ?").get(name);
+  ensureConnectorSchema(db);
+  expect(index('idx_mcp_tool_calls_actor')).toBeNull();
+  expect(index('idx_mcp_tool_calls_actor_time')).toBeTruthy();
+  expect(listMcpCalls(db, subject)).toEqual([call]);
+
+  db.run('CREATE INDEX idx_mcp_tool_calls_actor ON mcp_tool_calls (actor_id, status)');
+  ensureConnectorSchema(db);
+  expect(index('idx_mcp_tool_calls_actor')).toBeTruthy();
 });
 
 test('safe integer mode preserves numeric timestamps and omits host-only columns', () => {
@@ -153,6 +187,26 @@ test('malformed Unicode cannot alias an actor or tool when SQLite encodes text',
   expect(() => recordMcpCall(db, {
     ...subject, actor_id: malformed, tool_name: 'read', args: null, caller_kind: 'client', status: 'ok', duration_ms: 0,
   })).toThrow('Unicode');
+
+  createGrantRequest(db, subject);
+  db.run('UPDATE connection_grant_requests SET id = ?', [actor]);
+  db.run('UPDATE connection_grants SET id = ?', [actor]);
+  expect(getGrantRequest(db, malformed)).toBeNull();
+  expect(approveGrantRequest(db, malformed, 'owner')).toBeNull();
+  expect(denyGrantRequest(db, malformed, 'owner')).toBeNull();
+  expect(revokeConnectionGrant(db, malformed)).toBeNull();
+  expect(getGrantRequest(db, actor)?.status).toBe('pending');
+  expect(checkConnectionGrant(db, actor, 'github', 'read')?.id).toBe(actor);
+});
+
+test('authorization skips unusable stored grants and falls back to a valid grant', () => {
+  using db = database();
+  const valid = createConnectionGrant(db, direct);
+  const newer = createConnectionGrant(db, direct);
+  db.run('UPDATE connection_grants SET expires_at = 9007199254740992 WHERE id = ?', [newer.id]);
+  expect(checkConnectionGrant(db, 'alice', 'github', 'read')).toEqual(valid);
+  db.run('UPDATE connection_grants SET id = NULL, expires_at = NULL WHERE id = ?', [newer.id]);
+  expect(checkConnectionGrant(db, 'alice', 'github', 'read')).toEqual(valid);
 });
 
 test('authorization stops at the newest matching grant without leaving a read lock', () => {

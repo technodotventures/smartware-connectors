@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -34,10 +36,10 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - run: bun audit --production --audit-level=low
+      - run: bun audit --audit-level=low
       - run: bun run typecheck
       - run: bun run lint
-      - run: bun test
+      - run: bun test --isolate=modules
       - run: bun run build
       - name: Verify Node package imports and native SQLite
         run: node test/consumer.mjs
@@ -46,8 +48,8 @@ jobs:
         run: |
           fixture="$(mktemp -d)"
           bun build test/mcp-server.ts --target=bun --outfile "$fixture/server.js"
-          docker build --tag smartware-mcp-test -f - "$fixture" <<'DOCKERFILE'
-          FROM oven/bun:1.5.0
+          docker build --tag smartware-mcp-test -f - "$fixture" <<DOCKERFILE
+          FROM oven/bun:$(bun --version)
           COPY server.js /server.js
           CMD ["bun", "/server.js", "http"]
           DOCKERFILE

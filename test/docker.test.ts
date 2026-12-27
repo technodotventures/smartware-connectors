@@ -6,6 +6,7 @@ import {
   listMcpProviders, listMcpTools, McpClientError, McpToolExecutionError, McpToolNotFoundError,
   prewarmProviders, registerMcpProvider, shutdownMcpClients, stopContainer, writeIntegrationConfig,
 } from '../src/index.js';
+import { validateProvider } from '../src/mcp-clients/registry.js';
 import { installDockerCli } from './docker-cli.js';
 import { environment } from './environment.js';
 import { localMcp } from './mcp-server.js';
@@ -18,9 +19,13 @@ test('provider validation and disabled and unavailable backends', async () => {
   using env = environment();
   expect(listMcpProviders().every(p => p.digest?.length === 71)).toBe(true);
   expect(getMcpProvider('gitlab')).toBeUndefined();
-  for (const input of [{ id: '-d' }, { image: '--network' }, { digest: 'sha256:abc' }, { mcpPath: '@remote' }]) {
+  for (const input of [{ id: '-d' }, { digest: 'sha256:abc' }, { mcpPath: '@remote' }, { mcpPath: '/mcp\0' }]) {
     expect(() => registerMcpProvider({ ...provider, ...input })).toThrow();
   }
+  for (const image of ['--network', '-host:443/repo', 'registry//image', 'team/../other', 'repo:v1', 'repo/']) {
+    expect(() => registerMcpProvider({ ...provider, image })).toThrow('repository');
+  }
+  expect(() => validateProvider({ ...provider, image: 'registry.local:5000/my__team/my--image' })).not.toThrow();
   expect((await getMcpHealth(env)).docker_error).toBeTruthy();
   expect((await prewarmProviders(env, [provider.id])).errors).toHaveLength(1);
   await expect(listMcpTools(env, 'unregistered')).rejects.toBeInstanceOf(McpClientError);
@@ -100,6 +105,25 @@ test('readiness failures clean up new containers and unrelated containers are ne
   await stopContainer(env, provider);
 });
 
+test('failed creation cleans up only its own container, including on a later shutdown retry', async () => {
+  using env = environment();
+  const command = env.mcpDockerCommand;
+  const state = Bun.file(`${command}.json`);
+  await installDockerCli(command, images);
+  await Bun.write(`${command}.create-failure`, 'lost response');
+  await expect(ensureContainerRunning(env, provider, 0)).rejects.toThrow('Create failed');
+  expect(await state.exists()).toBe(false);
+  await Bun.write(`${command}.fail`, '1');
+  await expect(ensureContainerRunning(env, provider, 0)).rejects.toThrow('Startup and cleanup failed');
+  await rm(`${command}.fail`);
+  await shutdownMcpClients(env);
+  expect(await state.exists()).toBe(false);
+  await Bun.write(`${command}.create-failure`, 'conflict');
+  await expect(ensureContainerRunning(env, provider, 0)).rejects.toThrow('Create failed');
+  await shutdownMcpClients(env);
+  expect(await state.exists()).toBe(true);
+});
+
 test('failed port binding cleans up the created container, even after a removal error', async () => {
   using env = environment();
   const command = env.mcpDockerCommand;
@@ -159,6 +183,46 @@ test('disconnect while the container starts prevents sending a stale access toke
   } finally {
     await shutdownMcpClients(env);
   }
+});
+
+test('managed calls require credentials up front and never follow an account switch during startup', async () => {
+  using env = environment();
+  await using mcp = localMcp(async request => {
+    if (request.method === 'GET') {
+      await writeIntegrationConfig(env, provider.id, { access_token: 'replacement' });
+      return new Response(null, { status: 405 });
+    }
+  });
+  env.mcpPortBase = mcp.port;
+  await installDockerCli(env.mcpDockerCommand, images);
+  try {
+    await expect(listMcpTools(env, provider.id)).rejects.toThrow('No usable credentials');
+    expect(await Bun.file(`${env.mcpDockerCommand}.log`).exists()).toBe(false);
+    await writeIntegrationConfig(env, provider.id, { access_token: 'original' });
+    await expect(callMcpTool(env, provider.id, 'search_files', { q: 'private' })).rejects.toThrow('changed');
+    expect(mcp.requests.map(request => request.method)).toEqual(['GET']);
+    expect(mcp.requests[0]?.headers.has('x-auth-data')).toBe(false);
+  } finally {
+    await shutdownMcpClients(env);
+  }
+});
+
+test('shutdown during credential loading or discovery prevents starts and tool calls', async () => {
+  using env = environment();
+  await using mcp = localMcp(async request => {
+    if (request.headers.get('mcp-method') === 'tools/list') await shutdownMcpClients(env);
+  });
+  env.mcpPortBase = mcp.port;
+  const command = env.mcpDockerCommand;
+  await installDockerCli(command, images);
+  await writeIntegrationConfig(env, provider.id, { access_token: 'original' });
+  const listing = listMcpTools(env, provider.id);
+  await shutdownMcpClients(env);
+  await expect(listing).rejects.toThrow('cancelled');
+  expect(await Bun.file(`${command}.log`).exists()).toBe(false);
+  await expect(callMcpTool(env, provider.id, 'search_files', { q: 'private' })).rejects.toThrow('cancelled');
+  expect(mcp.requests.some(req => req.headers.get('mcp-method') === 'tools/call')).toBe(false);
+  expect(await Bun.file(`${command}.json`).exists()).toBe(false);
 });
 
 test('replacing a managed account during discovery cancels the call before it sends arguments', async () => {

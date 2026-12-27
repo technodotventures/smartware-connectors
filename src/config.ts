@@ -1,14 +1,20 @@
 /// <reference types="node" preserve="true" />
+import { resolve } from 'node:path';
 
 export interface ConnectorEnv {
   /** Root directory for data files (integrations/, mcp-servers.json, etc.) */
   dataDir: string;
-  /** Whether the MCP client backend is enabled. */
+  /** Enable managed and external MCP discovery and tool calls. */
   mcpClientEnabled: boolean;
   /** Docker-compatible CLI command ('docker', 'podman', etc.) */
   mcpDockerCommand: string;
   /** Base port number for MCP container host-port bindings. */
   mcpPortBase: number;
+}
+
+// Keep the same account and Docker scope across awaits, even if the host changes cwd.
+export function snapshotEnv(env: ConnectorEnv): ConnectorEnv {
+  return { ...env, dataDir: resolve(env.dataDir) };
 }
 
 export function validateIntegrationId(id: string): void {
@@ -30,22 +36,29 @@ export function tokenExpiry(value: unknown): number {
 
 const tokenEndpoints = new Map<string, string>();
 
-export function isHttpEndpoint(value: string): boolean {
-  if (!URL.canParse(value)) return false;
+export function httpEndpoint(value: string): URL | undefined {
+  // The URL constructor repairs missing slashes, backslashes and embedded controls.
+  if (typeof value !== 'string' || !/^https?:\/\/[^/]/i.test(value) || /[\\#\s\p{Cc}]/u.test(value) || !URL.canParse(value)) {
+    return undefined;
+  }
   const url = new URL(value);
-  return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.href.includes('#');
+  return url.username || url.password ? undefined : url;
 }
 
-export function validateTokenEndpoint(tokenUrl: string): void {
-  if (!isHttpEndpoint(tokenUrl)) {
-    throw new TypeError('Expected an HTTP token endpoint without credentials or a fragment');
+export function validateProviderEndpoint(value: string, kind: 'authorization' | 'token' | 'test'): void {
+  const url = httpEndpoint(value);
+  if (!url) {
+    throw new TypeError(`Expected an HTTP ${kind} endpoint without credentials or a fragment`);
+  }
+  if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    throw new TypeError(`Provider ${kind} endpoints require HTTPS outside localhost`);
   }
 }
 
 /** Override the registry endpoint or supply one for a service without a definition. */
 export function registerTokenEndpoint(serviceId: string, tokenUrl: string): void {
   validateIntegrationId(serviceId);
-  validateTokenEndpoint(tokenUrl);
+  validateProviderEndpoint(tokenUrl, 'token');
   tokenEndpoints.set(serviceId, tokenUrl);
 }
 

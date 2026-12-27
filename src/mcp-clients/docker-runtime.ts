@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
-import type { ConnectorEnv } from '../config.js';
+import { type ConnectorEnv, snapshotEnv } from '../config.js';
 import { containerName, docker, DockerRuntimeError, OWNER_LABEL, scope } from './docker.js';
 import { imageRef, type McpProviderDef, validateProvider } from './registry.js';
 
@@ -64,6 +65,7 @@ interface Managed {
   provider: McpProviderDef;
   port?: number;
   abort?: AbortController;
+  creation?: string;
   needsCleanup?: boolean;
   starting?: Promise<string>;
   stopping?: Promise<void>;
@@ -71,7 +73,30 @@ interface Managed {
 
 const managed = new Map<string, Managed>();
 const closing = new Map<string, Promise<void>>();
+const pendingCalls = new Set<{ scope: string; name: string }>();
 const platformLabel = `${OWNER_LABEL}.platform`;
+const creationLabel = `${OWNER_LABEL}.creation`;
+
+// A call can be waiting for credentials before the container exists or after it is stopped.
+export function trackCall(env: ConnectorEnv, providerId: string) {
+  const call = { scope: scope(env), name: containerName(env, providerId) };
+  if (closing.has(call.scope) || managed.get(call.name)?.stopping) {
+    throw new DockerRuntimeError('MCP backend is shutting down');
+  }
+  pendingCalls.add(call);
+  return {
+    check() {
+      if (!pendingCalls.has(call)) throw new DockerRuntimeError(`Call cancelled for ${call.name}`);
+    },
+    [Symbol.dispose]() { pendingCalls.delete(call); },
+  };
+}
+
+async function removeManaged(env: ConnectorEnv, name: string, creation?: string) {
+  const container = await inspect(env, name);
+  if (!container || (creation && container.Config.Labels?.[creationLabel] !== creation)) return;
+  await docker(env, ['rm', '-f', container.Id]);
+}
 
 async function start(env: ConnectorEnv, entry: Managed, port: number, signal: AbortSignal): Promise<string> {
   const { provider } = entry;
@@ -93,15 +118,22 @@ async function start(env: ConnectorEnv, entry: Managed, port: number, signal: Ab
     signal.throwIfAborted();
   }
 
-  const id = reuse ? existing.Id : await docker(env, [
-    'create', '--quiet', '--name', name, '--label', `${OWNER_LABEL}=${entry.scope}`,
-    ...(provider.platform ? ['--platform', provider.platform, '--label', `${platformLabel}=${provider.platform}`] : []),
-    '--restart', 'unless-stopped', '-p', `127.0.0.1:${port}:${provider.containerPort}`,
-    '-e', 'SKIP_OAUTH=true', ref,
-  ], 120_000);
+  let id = reuse ? existing.Id : undefined;
   try {
-    signal.throwIfAborted();
-    if (!reuse) {
+    if (id) {
+      entry.creation = existing?.Config.Labels?.[creationLabel];
+    } else {
+      // A failed CLI can leave a container behind. Distinguish it from a concurrent creator's.
+      entry.creation = randomUUID();
+      id = await docker(env, [
+        'create', '--quiet', '--name', name, '--label', `${OWNER_LABEL}=${entry.scope}`,
+        '--label', `${creationLabel}=${entry.creation}`,
+        ...(provider.platform ? ['--platform', provider.platform, '--label', `${platformLabel}=${provider.platform}`] : []),
+        '--restart', 'unless-stopped', '-p', `127.0.0.1:${port}:${provider.containerPort}`,
+        '-e', 'SKIP_OAUTH=true', ref,
+      ], 120_000);
+      if (!id) throw new DockerRuntimeError(`Docker did not return a container ID for ${name}`);
+      signal.throwIfAborted();
       await docker(env, ['start', id], 30_000);
       const created = await inspect(env, id);
       if (!created || !matches(created)) throw new DockerRuntimeError(`Unexpected image or port binding for ${name}`);
@@ -110,7 +142,8 @@ async function start(env: ConnectorEnv, entry: Managed, port: number, signal: Ab
     return url;
   } catch (error) {
     try {
-      await docker(env, ['rm', '-f', id]);
+      if (id) await docker(env, ['rm', '-f', id]);
+      else await removeManaged(env, name, entry.creation);
     } catch (cleanup) {
       entry.needsCleanup = true;
       throw new DockerRuntimeError(`Startup and cleanup failed for ${name}`, new AggregateError([error, cleanup]));
@@ -122,7 +155,7 @@ async function start(env: ConnectorEnv, entry: Managed, port: number, signal: Ab
 export async function ensureContainerRunning(
   env: ConnectorEnv, provider: McpProviderDef, providerIndex: number,
 ): Promise<string> {
-  env = { ...env };
+  env = snapshotEnv(env);
   provider = { ...provider };
   if (!env.mcpClientEnabled) throw new DockerRuntimeError('MCP client backend is disabled');
   validateProvider(provider);
@@ -161,16 +194,17 @@ export async function ensureContainerRunning(
 }
 
 export async function stopContainer(env: ConnectorEnv, provider: McpProviderDef): Promise<void> {
-  env = { ...env };
+  env = snapshotEnv(env);
+  provider = { ...provider };
   const name = containerName(env, provider.id);
   const entry = managed.get(name) ?? { provider, scope: scope(env) };
   if (entry.stopping) return entry.stopping;
+  for (const call of pendingCalls) if (call.name === name) pendingCalls.delete(call);
   managed.set(name, entry);
   entry.abort?.abort(new DockerRuntimeError(`Startup cancelled for ${name}`));
   entry.stopping = (async () => {
     await entry.starting?.catch(() => undefined);
-    const container = await inspect(env, name);
-    if (container) await docker(env, ['rm', '-f', container.Id]);
+    await removeManaged(env, name, entry.creation);
     managed.delete(name);
   })();
   try {
@@ -184,6 +218,7 @@ export async function shutdownMcpClients(env: ConnectorEnv): Promise<void> {
   const key = scope(env);
   const current = closing.get(key);
   if (current) return current;
+  for (const call of pendingCalls) if (call.scope === key) pendingCalls.delete(call);
   const shutdown = stopAll(env, key);
   closing.set(key, shutdown);
   try {

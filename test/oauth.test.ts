@@ -57,6 +57,25 @@ test('JSON with Basic auth omits client credentials, keeps unrotated token and c
   expect(stored.expires_at).toBeUndefined();
 });
 
+test('OAuth Basic authentication escapes both credentials before joining them', async () => {
+  using env = environment();
+  let auth = '';
+  let body = '';
+  using server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(request) {
+      auth = request.headers.get('authorization') ?? '';
+      body = await request.text();
+      return Response.json({ access_token: 'fresh', expires_in: 3600 });
+    },
+  });
+  registerTokenEndpoint('slack', server.url.href);
+  await writeIntegrationConfig(env, 'slack', { ...credentials, client_id: 'app:1', client_secret: 'a b+=&/' });
+  expect(await getFreshAccessToken(env, 'slack')).toBe('fresh');
+  expect(auth).toBe('Basic ' + Buffer.from('app%3A1:a+b%2B%3D%26%2F').toString('base64'));
+  expect(Object.fromEntries(new URLSearchParams(body))).toEqual({ grant_type: 'refresh_token', refresh_token: 'original' });
+});
+
 test('failed refreshes preserve credentials, reject redirects and allow a later retry', async () => {
   using env = environment();
   const responses = [

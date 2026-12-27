@@ -54,6 +54,7 @@ export function listGrantRequests(
 }
 
 export function getGrantRequest(db: ConnectorDatabase, id: string): ConnectionGrantRequestRow | null {
+  if (!validGrantField(id)) return null;
   const row = db.prepare(`SELECT ${columns} FROM connection_grant_requests WHERE id = ?`).get(id);
   return (row as ConnectionGrantRequestRow | undefined) ?? null;
 }
@@ -69,9 +70,17 @@ export function approveGrantRequest(
   approver: string,
   overrides: { tool_pattern?: string; expires_at?: number | null; note?: string } = {},
 ): ApproveResult | null {
+  if (!validGrantField(id)) return null;
   return db.transaction(() => {
-    const existing = getGrantRequest(db, id);
-    if (existing?.status !== 'pending') return null;
+    // SQLite's CAST AS REAL accepts numeric prefixes in malformed stored text.
+    const existing = db.prepare(`
+      SELECT ${columns}, typeof(requested_expires_at) AS expiry_type
+      FROM connection_grant_requests WHERE id = ? AND status = 'pending'
+    `).get(id) as (ConnectionGrantRequestRow & { expiry_type: string }) | undefined;
+    if (!existing) return null;
+    if (overrides.expires_at === undefined && existing.expiry_type !== 'null' && existing.expiry_type !== 'integer') {
+      throw new RangeError('Invalid stored grant request expiry');
+    }
     const grant = createConnectionGrant(db, {
       actor_id: existing.actor_id,
       service_id: existing.service_id,
@@ -92,6 +101,7 @@ export function approveGrantRequest(
 
 export function denyGrantRequest(db: ConnectorDatabase, id: string, denier: string): ConnectionGrantRequestRow | null {
   if (!validGrantField(denier)) throw new TypeError('Invalid grant request denier');
+  if (!validGrantField(id)) return null;
   const row = db.prepare(`
     UPDATE connection_grant_requests SET status = 'denied', resolved_at = ?, resolved_by = ?
     WHERE id = ? AND status = 'pending' RETURNING ${columns}

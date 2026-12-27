@@ -41,6 +41,9 @@ test('reject invalid or damaged server data without overwriting it', async () =>
     await expect(upsertExternalMcpServer(env, { ...http, url })).rejects.toThrow();
   }
   await expect(upsertExternalMcpServer(env, { ...http, url: 'https://example.com', timeout_ms: 0 })).rejects.toThrow();
+  await expect(upsertExternalMcpServer(env, {
+    ...http, url: 'https://example.com', headers: { ['__proto__']: 'private' },
+  })).rejects.toThrow('Unsupported dictionary key');
   const invalidHeaders: Record<string, string>[] = [{ 'bad key': 'x' }, { 'x-key': 'bad\nvalue' }, { Auth: 'one', auth: 'two' }];
   for (const headers of invalidHeaders) {
     await expect(upsertExternalMcpServer(env, { ...http, url: 'https://example.com', headers }))
@@ -77,14 +80,34 @@ test('unrelated transport settings never erase credentials or disable a working 
   expect(stdio).not.toHaveProperty('url');
 });
 
-test('disabled servers never connect for discovery, calls or context search', async () => {
+test.each([
+  { backend: false, server: true },
+  { backend: true, server: false },
+])('disabled MCP settings prevent discovery, calls and context search (%j)', async ({ backend, server }) => {
   using env = environment();
   await using mcp = localMcp();
-  await upsertExternalMcpServer(env, { ...http, url: mcp.url, enabled: false });
+  env.mcpClientEnabled = backend;
+  await upsertExternalMcpServer(env, { ...http, url: mcp.url, enabled: server });
   await expect(listExternalMcpTools(env, 'local')).rejects.toThrow('disabled');
   await expect(callExternalMcpReadOnlyTool(env, 'local', 'search_files', {})).rejects.toThrow('disabled');
   expect(await searchExternalMcpContext(env, 'text')).toEqual([]);
   expect(mcp.requests).toHaveLength(0);
+});
+
+test('discovery and reads respect pending server disables and deletions', async () => {
+  using env = environment();
+  await using mcp = localMcp();
+  await upsertExternalMcpServer(env, { ...http, url: mcp.url });
+  await Promise.all([
+    upsertExternalMcpServer(env, { id: http.id, enabled: false }),
+    expect(listExternalMcpTools(env, http.id)).rejects.toThrow('disabled'),
+  ]);
+  expect(mcp.requests).toHaveLength(0);
+  const [, server] = await Promise.all([
+    deleteExternalMcpServer(env, http.id),
+    getExternalMcpServer(env, http.id),
+  ]);
+  expect(server).toBeNull();
 });
 
 test('live HTTP discovery, annotated reads, write denial and inferred context', async () => {
@@ -220,26 +243,30 @@ test('HTTP redirects cannot forward configured headers or call arguments', async
   expect(target.requests).toHaveLength(0);
 });
 
-test('a stalled call times out without suppressing the next context source', async () => {
+test.each(['tools/list', 'tools/call'])('a stalled %s times out without suppressing the next context source', async method => {
   using env = environment();
   await using slow = localMcp(async request => {
-    if (request.headers.get('mcp-method') === 'tools/call') await Bun.sleep(600);
+    if (request.headers.get('mcp-method') === method) await Bun.sleep(600);
   });
   await using fast = localMcp();
   await upsertExternalMcpServer(env, { ...http, url: slow.url, timeout_ms: 150 });
   await upsertExternalMcpServer(env, { ...http, id: 'fast', name: 'Next', url: fast.url });
   const result = await searchExternalMcpContext(env, 'term', { limit: 1 });
-  expect(slow.requests.some(req => req.headers.get('mcp-method') === 'tools/call')).toBe(true);
+  expect(slow.requests.some(req => req.headers.get('mcp-method') === method)).toBe(true);
   expect(result.map(r => r.server_id)).toEqual(['fast']);
 });
 
-function withCatalog(tools: unknown[]) {
+function withCatalog(first: unknown[], second: unknown[]) {
   return localMcp(async request => {
     if (request.headers.get('mcp-method') !== 'tools/list') return;
     const body: unknown = await request.json();
     if (!body || typeof body !== 'object' || !('id' in body)) throw new Error('Expected an MCP request ID');
+    const params = 'params' in body ? body.params : undefined;
+    const hasCursor = params && typeof params === 'object' && 'cursor' in params && params.cursor === 'next';
+    const tools = hasCursor ? second : first;
+    const nextCursor = hasCursor ? undefined : 'next';
     return Response.json({
-      jsonrpc: '2.0', id: body.id, result: { tools, resultType: 'complete', ttlMs: 0, cacheScope: 'private' },
+      jsonrpc: '2.0', id: body.id, result: { tools, nextCursor, resultType: 'complete', ttlMs: 0, cacheScope: 'private' },
     });
   });
 }
@@ -249,9 +276,9 @@ const searchTool = {
   inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
 };
 
-test('conflicting metadata for one tool name blocks invocation and context retrieval', async () => {
+test('conflicting tool metadata across discovery pages blocks invocation and context retrieval', async () => {
   using env = environment();
-  await using mcp = withCatalog([searchTool, { ...searchTool, annotations: { readOnlyHint: false } }]);
+  await using mcp = withCatalog([searchTool], [{ ...searchTool, annotations: { readOnlyHint: false } }]);
   await upsertExternalMcpServer(env, { ...http, url: mcp.url });
   await expect(listExternalMcpTools(env, http.id)).rejects.toThrow('Duplicate MCP tool');
   await expect(callExternalMcpReadOnlyTool(env, http.id, 'search_files', { q: 'private' })).rejects.toThrow('Duplicate MCP tool');
@@ -264,8 +291,7 @@ test('automatic context selection skips incompatible inputs without using up the
   await using mcp = withCatalog([
     { ...searchTool, name: 'search_team', inputSchema: { ...searchTool.inputSchema, required: ['q', 'team'] } },
     { ...searchTool, name: 'get_number', inputSchema: { type: 'object', properties: { q: { type: 'integer' } } } },
-    searchTool,
-  ]);
+  ], [searchTool]);
   await upsertExternalMcpServer(env, { ...http, url: mcp.url });
   const context = await searchExternalMcpContext(env, 'test');
   expect(context.map(item => item.text)).toEqual(['test']);

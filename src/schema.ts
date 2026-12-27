@@ -53,8 +53,9 @@ const schema = [
       caller_kind   TEXT NOT NULL,
       observed_at   TEXT NOT NULL
     )`,
-  `CREATE INDEX IF NOT EXISTS idx_mcp_tool_calls_actor
-      ON mcp_tool_calls (actor_id, service_id)`,
+  // A reverse index scan also orders ties by descending rowid.
+  `CREATE INDEX IF NOT EXISTS idx_mcp_tool_calls_actor_time
+      ON mcp_tool_calls (actor_id, service_id, observed_at)`,
   `CREATE INDEX IF NOT EXISTS idx_mcp_tool_calls_observed
       ON mcp_tool_calls (observed_at DESC)`,
 ];
@@ -62,5 +63,11 @@ const schema = [
 export function ensureConnectorSchema(db: ConnectorDatabase): void {
   db.transaction(() => {
     for (const statement of schema) db.prepare(statement).run();
+    // Replace only our original index, leaving any host-defined variant alone.
+    const oldIndex = `CREATE INDEX idx_mcp_tool_calls_actor
+      ON mcp_tool_calls (actor_id, service_id)`;
+    if (db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type = 'index' AND sql = ?").get(oldIndex)) {
+      db.prepare('DROP INDEX main.idx_mcp_tool_calls_actor').run();
+    }
   }).immediate();
 }

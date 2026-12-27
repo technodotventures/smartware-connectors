@@ -41,22 +41,33 @@ export function getMcpProvider(id: string): McpProviderDef | undefined {
   return providers.get(id);
 }
 
+function validRepository(image: string): boolean {
+  // Only a leading registry host may contain a port. Tags and digests are supplied separately.
+  const path = image.replace(/^[a-z0-9]+(?:(?:\.|-+)[a-z0-9]+)*:\d+\//, '');
+  return path.split('/').every(part => /^[a-z0-9]+(?:(?:\.|_{1,2}|-+)[a-z0-9]+)*$/.test(part));
+}
+
 export function validateProvider(def: McpProviderDef): void {
   if (typeof def.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(def.id)) throw new Error('Invalid MCP provider id');
-  if (typeof def.image !== 'string' || !/^(?:[a-z0-9.-]+:[0-9]+\/)?[a-z0-9][a-z0-9._/-]*$/.test(def.image)) {
+  if (typeof def.image !== 'string' || !validRepository(def.image)) {
     throw new Error('Expected a Docker image repository without a tag or digest');
   }
-  if (def.platform !== undefined && !/^[a-z0-9]+\/[a-z0-9_]+(?:\/[a-z0-9.]+)?$/.test(def.platform)) {
+  if (def.platform !== undefined && (typeof def.platform !== 'string' || !/^[a-z0-9]+\/[a-z0-9_]+(?:\/[a-z0-9.]+)?$/.test(def.platform))) {
     throw new Error('Invalid Docker platform');
   }
-  if (def.digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(def.digest)) throw new Error('Invalid image digest');
+  if (def.digest !== undefined && (typeof def.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(def.digest))) {
+    throw new Error('Invalid image digest');
+  }
   if (!Number.isInteger(def.containerPort) || def.containerPort < 1 || def.containerPort > 65535) {
     throw new Error('Invalid MCP container port');
   }
-  if (!/^\/(?!\/)[^?#\\\s]*$/.test(def.mcpPath)) throw new Error('Invalid MCP path');
+  if (typeof def.mcpPath !== 'string' || !/^\/(?!\/)[^?#\\\s\p{Cc}]*$/u.test(def.mcpPath)) {
+    throw new Error('Invalid MCP path');
+  }
 }
 
 export function registerMcpProvider(def: McpProviderDef): void {
-  validateProvider(def);
-  providers.set(def.id, Object.freeze({ ...def }));
+  const provider = Object.freeze({ ...def });
+  validateProvider(provider);
+  providers.set(provider.id, provider);
 }

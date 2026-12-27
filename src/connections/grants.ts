@@ -67,6 +67,7 @@ export function createConnectionGrant(db: ConnectorDatabase, input: ConnectionGr
 }
 
 export function revokeConnectionGrant(db: ConnectorDatabase, id: string): ConnectionGrantRow | null {
+  if (!validGrantField(id)) return null;
   const changed = db.prepare(`
     UPDATE connection_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING ${columns}
   `).get(new Date().toISOString(), id);
@@ -85,12 +86,13 @@ export function checkConnectionGrant(
   const grants = db.prepare(`
     SELECT ${columns} FROM connection_grants
     WHERE actor_id = ? AND service_id = ? AND revoked_at IS NULL
-      AND (expires_at IS NULL OR (typeof(expires_at) = 'integer' AND expires_at > ?))
+      AND (expires_at IS NULL OR (typeof(expires_at) = 'integer' AND expires_at > ? AND expires_at <= ?))
+      AND typeof(tool_pattern) = 'text'
       AND (tool_pattern = ? OR instr(tool_pattern, '*') > 0)
     ORDER BY created_at DESC, rowid DESC
-  `).iterate(actorId, serviceId, Date.now(), toolName) as Iterable<ConnectionGrantRow>;
+  `).iterate(actorId, serviceId, Date.now(), Number.MAX_SAFE_INTEGER, toolName) as Iterable<ConnectionGrantRow>;
   for (const grant of grants) {
-    if (matches(grant.tool_pattern, toolName)) return grant;
+    if (validGrantField(grant.id) && matches(grant.tool_pattern, toolName)) return grant;
   }
   return null;
 }

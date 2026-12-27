@@ -28,6 +28,10 @@ if (import.meta.main) {
         const [key, value] = args[index + 1]!.split('=');
         labels[key!] = value!;
       }
+      const failure = `${command}.create-failure`;
+      if (existsSync(failure) && readFileSync(failure, 'utf8') === 'conflict') {
+        labels['io.smartware.connectors.creation'] = 'other-process';
+      }
       const container = {
         Id: 'test-id',
         Name: flag('--name'),
@@ -36,6 +40,7 @@ if (import.meta.main) {
         NetworkSettings: { Ports: { [`${target}/tcp`]: [{ HostIp: address, HostPort: port }] } },
       };
       writeFileSync(file, JSON.stringify(container));
+      if (existsSync(failure)) fail('Create failed');
       console.log(container.Id);
       break;
     }

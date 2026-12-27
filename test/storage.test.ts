@@ -16,7 +16,7 @@ test('private files are replaced atomically, permissions repaired and deletion i
   expect((await stat(path)).mode & 0o777).toBe(0o600);
   expect((await stat(dirname(path))).mode & 0o777).toBe(0o700);
   await expect(writeIntegrationConfig(env, 'test', { invalid: 1n })).rejects.toThrow();
-  for (const invalid of [NaN, Infinity, new Set(['entry']), new Map([['key', 1]]), [undefined]]) {
+  for (const invalid of [NaN, Infinity, new Date(NaN), new Date(), new Set(['entry']), new Map([['key', 1]]), [undefined]]) {
     await expect(writeIntegrationConfig(env, 'test', { nested: { invalid } })).rejects.toThrow('stored as JSON');
   }
   for (const expires_at of [Infinity, NaN, 'Infinity', true, [Date.now()]]) {
@@ -27,6 +27,19 @@ test('private files are replaced atomically, permissions repaired and deletion i
   await deleteIntegrationConfig(env, 'test');
   await deleteIntegrationConfig(env, 'test');
   expect(await readIntegrationConfig(env, 'test')).toEqual({});
+});
+
+test('reads observe queued writes and deletions in submission order', async () => {
+  using env = environment();
+  const config = { access_token: 'current' };
+  const [, saved, , deleted] = await Promise.all([
+    writeIntegrationConfig(env, 'ordered', config),
+    readIntegrationConfig(env, 'ordered'),
+    deleteIntegrationConfig(env, 'ordered'),
+    readIntegrationConfig(env, 'ordered'),
+  ]);
+  expect(saved).toEqual(config);
+  expect(deleted).toEqual({});
 });
 
 test('config rejects invalid documents, traversal and symlinks', async () => {
@@ -62,6 +75,10 @@ test('writes snapshot nested credentials at the time of submission', async () =>
   expect(await readIntegrationConfig(env, 'snapshot')).toEqual({ expires_at: 1, extra: { owner: 'original' } });
   await expect(writeIntegrationConfig(env, 'snapshot', { toJSON: () => null })).rejects.toThrow();
   await writeFile(integrationConfigPath(env, 'snapshot'), 'private-token');
+  await expect(readIntegrationConfig(env, 'snapshot')).rejects.toThrow('Invalid JSON in');
+  const damaged = Buffer.from('{"access_token":"x"}');
+  damaged[damaged.indexOf('x')] = 0xff;
+  await writeFile(integrationConfigPath(env, 'snapshot'), damaged);
   await expect(readIntegrationConfig(env, 'snapshot')).rejects.toThrow('Invalid JSON in');
 });
 

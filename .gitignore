@@ -4,3 +4,9 @@ dist/
 .env
 .env.*
 .DS_Store
+/data/
+mcp-servers.json
+mcp-servers.json.*.tmp
+**/integrations/*.json
+**/integrations/*.json.*.tmp
+*.tgz

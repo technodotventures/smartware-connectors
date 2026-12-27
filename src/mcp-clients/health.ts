@@ -1,4 +1,4 @@
-import type { ConnectorEnv } from '../config.js';
+import { type ConnectorEnv, snapshotEnv } from '../config.js';
 import { containerName, docker, OWNER_LABEL, scope } from './docker.js';
 import { ensureContainerRunning } from './docker-runtime.js';
 import { imageRef, listMcpProviders } from './registry.js';
@@ -22,7 +22,7 @@ export interface PrewarmResult {
 }
 
 export async function prewarmProviders(env: ConnectorEnv, providerIds?: string[]): Promise<PrewarmResult> {
-  env = { ...env };
+  env = snapshotEnv(env);
   const result: PrewarmResult = { warmed: [], errors: [], skipped: [] };
   if (!env.mcpClientEnabled) return { ...result, skipped: [{ id: '*', reason: 'mcp_disabled' }] };
   const providers = listMcpProviders();
@@ -44,7 +44,7 @@ export async function prewarmProviders(env: ConnectorEnv, providerIds?: string[]
 }
 
 export async function getMcpHealth(env: ConnectorEnv): Promise<McpBackendHealth> {
-  env = { ...env };
+  env = snapshotEnv(env);
   const health: McpBackendHealth = {
     mcp_enabled: env.mcpClientEnabled,
     docker_reachable: false,

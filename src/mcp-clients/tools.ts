@@ -1,9 +1,8 @@
 import type { CallToolResult } from '@modelcontextprotocol/client';
-
-import type { ConnectorEnv } from '../config.js';
-import { getFreshAccessToken } from '../connections/oauth-refresh.js';
+import { type ConnectorEnv, snapshotEnv } from '../config.js';
+import { getFreshAccessToken, prepareAccessToken } from '../connections/oauth-refresh.js';
 import { httpTransport, type ToolOperation, withMcpTools } from '../mcp/client.js';
-import { ensureContainerRunning } from './docker-runtime.js';
+import { ensureContainerRunning, trackCall } from './docker-runtime.js';
 import { getMcpProvider, listMcpProviders } from './registry.js';
 
 export interface McpToolSummary {
@@ -44,7 +43,7 @@ async function withTools<T>(
   providerId: string,
   fn: ToolOperation<T>,
 ): Promise<T> {
-  env = { ...env };
+  env = snapshotEnv(env);
   if (!env.mcpClientEnabled) {
     throw new McpClientError('MCP client backend is disabled (set mcpClientEnabled=true)');
   }
@@ -55,15 +54,24 @@ async function withTools<T>(
     throw new McpClientError(`No MCP provider registered for id: ${providerId}`);
   }
 
+  // Image pulls can take minutes. Never carry an in-flight call over to a new account.
+  using pending = trackCall(env, providerId);
+  function checkProvider() {
+    pending.check();
+    if (getMcpProvider(providerId) !== provider) throw new McpClientError('MCP provider changed');
+  }
+  const requestToken = await prepareAccessToken(env, providerId);
+  checkProvider();
   const url = await ensureContainerRunning(env, provider, index);
-  const accessToken = await getFreshAccessToken(env, provider.id);
-  if (getMcpProvider(providerId) !== provider) throw new McpClientError('MCP provider changed during startup');
+  const accessToken = await requestToken();
+  checkProvider();
   const authDataB64 = Buffer.from(JSON.stringify({ access_token: accessToken })).toString('base64');
 
-  return withMcpTools(httpTransport(url, { 'x-auth-data': authDataB64 }), async () => {
-    if (await getFreshAccessToken(env, providerId) !== accessToken || getMcpProvider(providerId) !== provider) {
-      throw new McpClientError('MCP credentials or provider changed during discovery');
+  return await withMcpTools(httpTransport(url, { 'x-auth-data': authDataB64 }), async () => {
+    if (await getFreshAccessToken(env, providerId) !== accessToken) {
+      throw new McpClientError('MCP credentials changed during discovery');
     }
+    checkProvider();
   }, fn);
 }
 

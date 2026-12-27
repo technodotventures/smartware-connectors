@@ -1,15 +1,19 @@
 import { validateHeaderName, validateHeaderValue } from 'node:http';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { type ConnectorEnv, isHttpEndpoint } from '../config.js';
-import { readPrivateJson, withFileLock, writePrivateJson } from '../private-json.js';
+import { type ConnectorEnv, httpEndpoint } from '../config.js';
+import { isRecord, readPrivateJson, withFileLock, writePrivateJson } from '../private-json.js';
 
 export const DEFAULT_TIMEOUT_MS = 10_000;
 
 const name = z.string().trim().min(1);
 const processString = z.string().refine(value => !value.includes('\0'), 'Unexpected null byte');
-const headers = z.record(z.string(), z.string()).refine(values => {
+// Zod silently drops __proto__ from records. Reject it before it can erase a saved setting.
+const dictionary = z.unknown().refine(
+  value => !isRecord(value) || !Object.hasOwn(value, '__proto__'), 'Unsupported dictionary key __proto__',
+);
+const headers = dictionary.pipe(z.record(z.string(), z.string())).refine(values => {
   const names = new Set<string>();
   try {
     for (const [key, value] of Object.entries(values)) {
@@ -25,7 +29,7 @@ const headers = z.record(z.string(), z.string()).refine(values => {
 const contextTool = z.object({
   name,
   query_arg: name.optional(),
-  arguments: z.record(z.string(), z.unknown()).optional(),
+  arguments: dictionary.pipe(z.record(z.string(), z.unknown())).optional(),
 });
 const common = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_.:-]{1,80}$/),
@@ -39,7 +43,7 @@ const common = z.object({
 });
 const http = common.extend({
   transport: z.literal('http'),
-  url: z.string().trim().refine(isHttpEndpoint, 'Expected an HTTP URL without credentials or a fragment'),
+  url: z.string().trim().refine(httpEndpoint, 'Expected an HTTP URL without credentials or a fragment'),
   headers: headers.optional(),
 });
 const stdio = common.extend({
@@ -47,7 +51,7 @@ const stdio = common.extend({
   command: name.pipe(processString),
   args: z.array(processString).optional(),
   cwd: name.pipe(processString).optional(),
-  env: z.record(processString.min(1).refine(key => !key.includes('=')), processString).optional(),
+  env: dictionary.pipe(z.record(processString.min(1).refine(key => !key.includes('=')), processString)).optional(),
 });
 const server = z.discriminatedUnion('transport', [http, stdio]);
 const store = z.object({
@@ -70,7 +74,7 @@ export interface PublicExternalMcpServerConfig extends Omit<ExternalMcpServerCon
 }
 
 function storePath(env: ConnectorEnv): string {
-  return join(env.dataDir, 'mcp-servers.json');
+  return resolve(env.dataDir, 'mcp-servers.json');
 }
 
 async function loadServers(file: string): Promise<ExternalMcpServerConfig[]> {
@@ -79,7 +83,8 @@ async function loadServers(file: string): Promise<ExternalMcpServerConfig[]> {
 }
 
 export function readServers(env: ConnectorEnv): Promise<ExternalMcpServerConfig[]> {
-  return loadServers(storePath(env));
+  const file = storePath(env);
+  return withFileLock(file, () => loadServers(file));
 }
 
 export function publicServer(config: ExternalMcpServerConfig): PublicExternalMcpServerConfig {

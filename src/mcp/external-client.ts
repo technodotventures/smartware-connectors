@@ -1,7 +1,7 @@
 import type { CallToolResult, Client, Tool } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { isDeepStrictEqual } from 'node:util';
-import type { ConnectorEnv } from '../config.js';
+import { type ConnectorEnv, snapshotEnv } from '../config.js';
 import { httpTransport, type ToolCatalog, withMcpTools } from './client.js';
 import {
   DEFAULT_TIMEOUT_MS,
@@ -49,7 +49,8 @@ async function withTools<T>(
   run: (config: ExternalMcpServerConfig, tools: ToolCatalog, call: Client['callTool']) => Promise<T> | T,
   expected?: ExternalMcpServerConfig,
 ): Promise<T> {
-  env = { ...env };
+  if (!env.mcpClientEnabled) throw new Error('MCP client backend is disabled');
+  env = snapshotEnv(env);
   const config = await requireServer(env, id, expected);
   const timeout = config.timeout_ms ?? DEFAULT_TIMEOUT_MS;
   const transport = config.transport === 'stdio'
@@ -127,9 +128,9 @@ export async function searchExternalMcpContext(
 ): Promise<ExternalMcpContextResult[]> {
   const results: ExternalMcpContextResult[] = [];
   const limit = Math.trunc(options.limit ?? 4);
-  if (!Number.isFinite(limit) || limit < 1 || !query.trim()) return results;
+  if (!env.mcpClientEnabled || !Number.isFinite(limit) || limit < 1 || !query.trim()) return results;
 
-  env = { ...env };
+  env = snapshotEnv(env);
   for (const server of await readServers(env)) {
     if (results.length >= limit) break;
     if (!server.enabled) continue;

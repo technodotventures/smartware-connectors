@@ -1,8 +1,6 @@
 import { expect, test } from 'bun:test';
 import { getIntegration, integrationPublicStatus, listIntegrations, registerIntegration, registerTokenEndpoint } from '../src/index.js';
 
-const builtins = listIntegrations();
-
 test('registration rejects invalid storage ids and token endpoints before replacing a working definition', () => {
   const github = getIntegration('github')!;
   expect(() => registerIntegration({ ...github, id: '../invalid' })).toThrow('integration id');
@@ -10,7 +8,22 @@ test('registration rejects invalid storage ids and token endpoints before replac
   expect(() => registerIntegration({
     ...github, oauth: { ...github.oauth!, tokenUrl: 'file:///tmp/token' },
   })).toThrow('HTTP token endpoint');
+  expect(() => registerIntegration({
+    ...github, oauth: { ...github.oauth!, authorizeUrl: 'https://user:secret@example.com/login' },
+  })).toThrow('authorization endpoint');
+  expect(() => registerIntegration({ ...github, testUrl: 'http://example.com/me' })).toThrow('HTTPS');
   expect(getIntegration('github')).toEqual(github);
+});
+
+test('provider credentials require unambiguous HTTPS endpoints outside local development', () => {
+  const id = crypto.randomUUID();
+  for (const url of ['https:/one.example', 'https://one.example\\@two.example', 'https://one.\nexample',
+    'http://localhost.example.com', 'http://127.0.0.1.example.com', 'http://example.org']) {
+    expect(() => registerTokenEndpoint(id, url)).toThrow();
+  }
+  for (const url of ['http://localhost:5100', 'http://127.0.0.1', 'http://[::1]', 'https://example.org/token?tenant=1']) {
+    registerTokenEndpoint(id, url);
+  }
 });
 
 test('a refresh-only connection needs a usable endpoint before becoming active', () => {
@@ -36,12 +49,18 @@ test('instance URLs cannot hide the provider path inside a query or fragment', (
 });
 
 test('connection tests require a credential and use the provider’s authorization scheme', () => {
-  for (const integration of builtins) {
+  for (const integration of listIntegrations()) {
+    if (integration.testUrl) expect(integration.testHeaders).toBeFunction();
     if (!integration.testHeaders) continue;
     const key = integration.authType === 'api_key' ? 'api_key' : 'access_token';
     const raw = ['clickup', 'monday'].includes(integration.id);
     expect(integration.testHeaders({ [key]: 'token' }).Authorization).toBe(raw ? 'token' : 'Bearer token');
     expect(() => integration.testHeaders?.({})).toThrow(key);
+  }
+  expect(getIntegration('notion')?.oauth?.extraParams?.owner).toBe('user');
+  expect(getIntegration('notion')?.testHeaders?.({ access_token: 'token' })['Notion-Version']).toBeTruthy();
+  for (const id of ['google-drive', 'google-calendar', 'gmail']) {
+    expect(getIntegration(id)?.testUrl).toMatch(/^https:\/\/[a-z]+\.googleapis\.com\//);
   }
 });
 
@@ -75,4 +94,13 @@ test('status requires usable credentials and compares granted scopes as a set', 
   api.fields!.push({ key: 'url', label: 'URL' });
   expect(integrationPublicStatus(api, { url: 'test' }).status).toBe('disconnected');
   expect(integrationPublicStatus(api, { api_key: 'valid' }).status).toBe('active');
+});
+
+test('a refresh token satisfies offline access without hiding missing API permissions', () => {
+  const def = getIntegration('microsoft-365')!;
+  const permissions = def.oauth!.scopes.filter(scope => scope !== 'offline_access');
+  const config = { access_token: 'token', granted_scope: permissions.join(' ') };
+  expect(integrationPublicStatus(def, config).scope_mismatch).toBe(true);
+  expect(integrationPublicStatus(def, { ...config, refresh_token: 'refresh' }).scope_mismatch).toBeUndefined();
+  expect(integrationPublicStatus(def, { ...config, refresh_token: 'refresh', granted_scope: 'User.Read' }).scope_mismatch).toBe(true);
 });

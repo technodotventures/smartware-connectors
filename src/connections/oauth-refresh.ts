@@ -29,11 +29,26 @@ async function tokenSource(file: string, serviceId: string) {
 }
 
 export async function getFreshAccessToken(env: ConnectorEnv, serviceId: string): Promise<string> {
+  return accessToken(resolve(integrationConfigPath(env, serviceId)), serviceId);
+}
+
+// Bind a pending Docker operation to its starting account without refreshing a
+// short-lived token until the container is ready.
+export async function prepareAccessToken(env: ConnectorEnv, serviceId: string) {
   const file = resolve(integrationConfigPath(env, serviceId));
+  const expected = await withFileLock(file, () => tokenSource(file, serviceId));
+  if (!expected) throw missingCredentials(serviceId);
+  return () => accessToken(file, serviceId, expected);
+}
+
+async function accessToken(file: string, serviceId: string, expected?: TokenSource): Promise<string> {
   // Share only requests for the same file revision and endpoint. Never lock across a network call.
   const entry = await withFileLock(file, async () => {
     const source = await tokenSource(file, serviceId);
     if (!source) throw missingCredentials(serviceId);
+    if (expected && !isDeepStrictEqual(source, expected)) {
+      throw new TokenRefreshError(`Stored credentials or endpoint changed during startup for ${serviceId}`);
+    }
     const config = source.snapshot.data;
     const token = credential(config.access_token);
     const lifetime = tokenExpiry(config.expires_in);
@@ -84,7 +99,9 @@ async function refresh(serviceId: string, { credentials, json, basic }: TokenSou
     Accept: 'application/json',
   };
   if (basic) {
-    headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
+    // RFC 6749 §2.3.1 form-encodes both halves before joining them with a colon.
+    const pair = new URLSearchParams([[clientId, clientSecret]]).toString().replace('=', ':');
+    headers.Authorization = `Basic ${Buffer.from(pair).toString('base64')}`;
   } else {
     body.client_id = clientId;
     body.client_secret = clientSecret;

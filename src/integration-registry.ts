@@ -1,4 +1,4 @@
-import { credential, oauthCredentials, tokenExpiry, validateIntegrationId, validateTokenEndpoint } from './config.js';
+import { credential, httpEndpoint, oauthCredentials, tokenExpiry, validateIntegrationId, validateProviderEndpoint } from './config.js';
 
 export type AuthType = 'oauth' | 'api_key' | 'local' | 'builtin';
 export type IntegrationAvailability = 'ready' | 'config_only' | 'coming_soon';
@@ -66,8 +66,8 @@ function googleOAuth(scope: string): IntegrationOAuth {
 }
 
 function instanceBase(value: string): string {
-  const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(url.href)) {
+  const url = httpEndpoint(value);
+  if (url?.protocol !== 'https:' || url.href.includes('?')) {
     throw new Error('Expected an HTTPS instance URL without credentials, query or fragment');
   }
   return url.href.replace(/\/+$/, '');
@@ -87,40 +87,46 @@ function apiKeyFields(label: string, placeholder: string): IntegrationField[] {
 const defaults: Omit<IntegrationDef, 'availability'>[] = [
   {
     id: 'coffee', name: 'Coffee', authType: 'builtin',
-    testingNote: 'Ready for Coffee pairing, meeting sync, brief generation, and capture.',
+    testingNote: 'Pair with Coffee to capture meetings, sync notes, and generate briefs.',
   },
 
   {
     id: 'local-folders', name: 'Import documents', authType: 'local',
-    testingNote: 'Ready for files, local folders, Obsidian vaults, and extracted Notion exports.',
+    testingNote: 'Import files, local folders, Obsidian vaults, and extracted Notion exports.',
     products: ['Files', 'Obsidian', 'Notion', 'Evernote', 'Apple Notes', 'ChatGPT', 'Claude'],
   },
 
   {
     id: 'google-drive', name: 'Google Drive', authType: 'oauth',
-    testingNote: 'Ready for picker-based folder selection and folder-scoped import.',
+    testingNote: 'Choose files and folders to import with Google Picker.',
     oauth: googleOAuth('drive.file'),
+    testUrl: 'https://www.googleapis.com/drive/v3/about?fields=user(me)',
+    testHeaders: authHeaders('access_token'),
     fields: [
       ...clientFields('Google OAuth'),
-      { key: 'picker_api_key', label: 'Picker API Key', placeholder: 'Google Cloud API Key (Picker)' },
-      { key: 'picker_app_id', label: 'Picker App ID', placeholder: 'GCP project number' },
+      { key: 'picker_api_key', label: 'Picker API key', placeholder: 'Google Cloud API key' },
+      { key: 'picker_app_id', label: 'Picker app ID', placeholder: 'Google Cloud project number' },
     ],
   },
   {
     id: 'google-calendar', name: 'Google Calendar', authType: 'oauth',
-    testingNote: 'Connect to import events, meeting context, and scheduling data.',
+    testingNote: 'Import events, meeting details, and scheduling data.',
     oauth: googleOAuth('calendar.readonly'),
     fields: clientFields('Google OAuth'),
+    testUrl: 'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1&fields=kind',
+    testHeaders: authHeaders('access_token'),
   },
   {
-    id: 'gmail', name: 'Email', authType: 'oauth',
+    id: 'gmail', name: 'Gmail', authType: 'oauth',
     testingNote: 'Import Gmail messages and conversation threads.',
     oauth: googleOAuth('gmail.readonly'),
     fields: clientFields('Google OAuth'),
+    testUrl: 'https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=messagesTotal',
+    testHeaders: authHeaders('access_token'),
   },
   {
     id: 'github', name: 'GitHub', authType: 'oauth',
-    testingNote: 'Repos, issues, pull requests, and release notes. Connect to sync activity with signal-based priority filtering.',
+    testingNote: 'Sync repositories, issues, pull requests, and release notes.',
     oauth: {
       authorizeUrl: 'https://github.com/login/oauth/authorize',
       tokenUrl: 'https://github.com/login/oauth/access_token',
@@ -132,32 +138,33 @@ const defaults: Omit<IntegrationDef, 'availability'>[] = [
   },
   {
     id: 'slack', name: 'Slack', authType: 'oauth',
-    testingNote: 'Team channels and message context. Connect to sync conversations with signal-based priority filtering.',
+    testingNote: 'Sync conversations from public channels.',
     oauth: {
       authorizeUrl: 'https://slack.com/oauth/v2/authorize',
       tokenUrl: 'https://slack.com/api/oauth.v2.access',
       scopes: ['channels:read', 'channels:history', 'users:read'],
+      tokenClientAuth: 'basic',
     },
     fields: clientFields('Slack App'),
   },
   {
     id: 'notion', name: 'Notion', authType: 'oauth',
-    testingNote: 'Pages, databases, and workspace notes. Connect to import and sync Notion content.',
+    testingNote: 'Import shared pages, databases, and workspace notes.',
     oauth: {
       authorizeUrl: 'https://api.notion.com/v1/oauth/authorize',
       tokenUrl: 'https://api.notion.com/v1/oauth/token',
       scopes: [],
+      extraParams: { owner: 'user' },
       tokenRequestFormat: 'json',
       tokenClientAuth: 'basic',
     },
-    fields: [
-      { key: 'client_id', label: 'Integration ID', placeholder: 'Notion Integration Client ID' },
-      { key: 'client_secret', label: 'Integration Secret', placeholder: 'Notion Integration Secret', secret: true },
-    ],
+    fields: clientFields('Notion OAuth'),
+    testUrl: 'https://api.notion.com/v1/users/me',
+    testHeaders: authHeaders('access_token', 'Bearer ', { 'Notion-Version': '2026-12-01' }),
   },
   {
     id: 'linear', name: 'Linear', authType: 'oauth',
-    testingNote: 'Issues, roadmaps, and engineering status. Connect to sync project tracking data.',
+    testingNote: 'Sync issues, projects, and team roadmaps.',
     oauth: {
       authorizeUrl: 'https://linear.app/oauth/authorize',
       tokenUrl: 'https://api.linear.app/oauth/token',
@@ -167,7 +174,7 @@ const defaults: Omit<IntegrationDef, 'availability'>[] = [
   },
   {
     id: 'gitlab', name: 'GitLab', authType: 'oauth',
-    testingNote: 'Projects, merge requests, issues, and pipelines. Connect to sync activity from GitLab.',
+    testingNote: 'Sync projects, merge requests, issues, and pipelines.',
     oauth: {
       authorizeUrl: 'https://gitlab.com/oauth/authorize',
       tokenUrl: 'https://gitlab.com/oauth/token',
@@ -371,15 +378,28 @@ export function getIntegration(id: string, config?: Record<string, unknown>): In
 }
 
 export function registerIntegration(def: IntegrationDef): void {
-  validateIntegrationId(def.id);
-  if (def.oauth) validateTokenEndpoint(def.oauth.tokenUrl);
-  integrations.set(def.id, copyIntegration(def));
+  const copy = copyIntegration(def);
+  validateIntegrationId(copy.id);
+  if (copy.oauth) {
+    validateProviderEndpoint(copy.oauth.authorizeUrl, 'authorization');
+    validateProviderEndpoint(copy.oauth.tokenUrl, 'token');
+  }
+  if (typeof copy.testUrl === 'string') validateProviderEndpoint(copy.testUrl, 'test');
+  integrations.set(copy.id, copy);
 }
+
+export type IntegrationPublicStatus = {
+  status: 'active' | 'configured' | 'disconnected';
+  connected_at?: string | number;
+  expected_scope?: string;
+  granted_scope?: string;
+  scope_mismatch?: boolean;
+};
 
 export function integrationPublicStatus(
   def: IntegrationDef,
   config: Record<string, unknown>,
-): Record<string, unknown> {
+): IntegrationPublicStatus {
   if (def.authType === 'builtin' || def.authType === 'local') return { status: 'active' };
   if (def.authType === 'api_key') {
     const keys = def.fields?.filter(field => field.secret).map(field => field.key);
@@ -392,6 +412,8 @@ export function integrationPublicStatus(
   const connected = Boolean((valid && credential(config.access_token)) || refreshable);
   const grantedScope = typeof config.granted_scope === 'string' ? config.granted_scope : undefined;
   const granted = new Set(grantedScope?.split(/[\s,]+/));
+  // offline_access grants a refresh token and may be absent from the access token's scopes.
+  if (credential(config.refresh_token)) granted.add('offline_access');
   const missing = def.oauth?.scopes.some(scope => !granted.has(scope));
   return {
     status: connected ? 'active' : configured ? 'configured' : 'disconnected',

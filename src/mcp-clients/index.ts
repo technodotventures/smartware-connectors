@@ -1,5 +1,5 @@
 export { DockerRuntimeError } from './docker.js';
-export * from './docker-runtime.js';
+export { ensureContainerRunning, shutdownMcpClients, stopContainer } from './docker-runtime.js';
 export * from './health.js';
 export {
   type McpProviderDef,

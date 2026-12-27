@@ -5,7 +5,7 @@ import { basename, dirname, resolve } from 'node:path';
 
 const pending = new Map<string, Promise<unknown>>();
 
-// Serialize read-modify-write operations on the same file in this process.
+// Preserve submission order, including reads queued immediately after a write or deletion.
 export async function withFileLock<T>(file: string, update: () => Promise<T>): Promise<T> {
   const key = resolve(dirname(file), basename(file).toLowerCase());
   const previous = pending.get(key);
@@ -38,6 +38,18 @@ export async function checkDirectory(file: string): Promise<void> {
   }
 }
 
+function parseDocument(bytes: Uint8Array, file: string) {
+  let data: unknown;
+  try {
+    data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    // Native JSON errors can include part of the secret being parsed.
+    throw new SyntaxError(`Invalid JSON in ${file}`);
+  }
+  if (!isRecord(data)) throw new Error(`Expected a JSON object at ${file}`);
+  return data;
+}
+
 export async function readPrivateJson(file: string) {
   await checkDirectory(file);
   try {
@@ -45,8 +57,7 @@ export async function readPrivateJson(file: string) {
     try {
       const stat = await handle.stat({ bigint: true });
       if (!stat.isFile()) throw new Error(`Expected a regular file at ${file}`);
-      const data: unknown = JSON.parse(await handle.readFile('utf8'));
-      if (!isRecord(data)) throw new Error(`Expected a JSON object at ${file}`);
+      const data = parseDocument(await handle.readFile(), file);
       // Atomic replacement starts a new revision even when the JSON is identical.
       return { data, device: stat.dev, inode: stat.ino, changed: stat.ctimeNs };
     } finally {
@@ -54,15 +65,14 @@ export async function readPrivateJson(file: string) {
     }
   } catch (error) {
     if (isRecord(error) && error.code === 'ENOENT') return undefined;
-    if (error instanceof SyntaxError) throw new SyntaxError(`Invalid JSON in ${file}`);
     throw error;
   }
 }
 
-// JSON would silently turn non-finite numbers and missing array entries into null,
-// and collections like Maps and Sets into empty objects.
-function jsonValue(this: unknown, _key: string, value: unknown): unknown {
-  if ((typeof value === 'number' && !Number.isFinite(value)) ||
+// Inspect the original property too. JSON invokes Date.toJSON before the replacer.
+function jsonValue(this: Record<string, unknown>, key: string, value: unknown): unknown {
+  if (!Object.is(this[key], value) ||
+      (typeof value === 'number' && !Number.isFinite(value)) ||
       (value === undefined && Array.isArray(this)) ||
       (isRecord(value) && Object.getPrototypeOf(value) !== Object.prototype)) {
     throw new TypeError('Configuration contains a value that cannot be stored as JSON');
