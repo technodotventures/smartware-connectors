@@ -37,6 +37,7 @@ if (import.meta.main) {
         Name: flag('--name'),
         Config: { Image: args.at(-1), Labels: labels },
         State: { Running: true },
+        HostConfig: { RestartPolicy: { Name: flag('--restart') } },
         NetworkSettings: { Ports: { [`${target}/tcp`]: [{ HostIp: address, HostPort: port }] } },
       };
       writeFileSync(file, JSON.stringify(container));

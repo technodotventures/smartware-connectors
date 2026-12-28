@@ -9,6 +9,7 @@ const containerInfo = z.object({
   Id: z.string().min(1),
   Config: z.object({ Image: z.string(), Labels: z.record(z.string(), z.string()).nullish() }),
   State: z.object({ Running: z.boolean() }),
+  HostConfig: z.object({ RestartPolicy: z.object({ Name: z.string() }) }).optional(),
   NetworkSettings: z.object({
     Ports: z.record(z.string(), z.array(z.object({ HostIp: z.string(), HostPort: z.string() })).nullable()).nullish(),
   }),
@@ -106,6 +107,8 @@ async function start(env: ConnectorEnv, entry: Managed, port: number, signal: Ab
   function matches(container: Container): boolean {
     const bindings = container.NetworkSettings.Ports?.[`${provider.containerPort}/tcp`];
     return container.State.Running && container.Config.Image === ref &&
+      container.HostConfig?.RestartPolicy.Name === 'no' &&
+      Object.values(container.NetworkSettings.Ports ?? {}).filter(ports => ports?.length).length === 1 &&
       container.Config.Labels?.[platformLabel] === provider.platform && bindings?.length === 1 &&
       bindings[0]?.HostIp === '127.0.0.1' && bindings[0].HostPort === String(port);
   }
@@ -129,7 +132,7 @@ async function start(env: ConnectorEnv, entry: Managed, port: number, signal: Ab
         'create', '--quiet', '--name', name, '--label', `${OWNER_LABEL}=${entry.scope}`,
         '--label', `${creationLabel}=${entry.creation}`,
         ...(provider.platform ? ['--platform', provider.platform, '--label', `${platformLabel}=${provider.platform}`] : []),
-        '--restart', 'unless-stopped', '-p', `127.0.0.1:${port}:${provider.containerPort}`,
+        '--restart', 'no', '-p', `127.0.0.1:${port}:${provider.containerPort}`,
         '-e', 'SKIP_OAUTH=true', ref,
       ], 120_000);
       if (!id) throw new DockerRuntimeError(`Docker did not return a container ID for ${name}`);

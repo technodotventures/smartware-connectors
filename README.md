@@ -97,7 +97,7 @@ registerMcpProvider({
 
 An optional `digest` takes the form `sha256:` followed by 64 lowercase hexadecimal digits. Unpinned custom images use the latest tag. Containers bind to loopback on `mcpPortBase` plus the provider's registration index. Use separate port ranges for concurrent environments. Stop any older unlabelled containers occupying those ports before upgrading. The runtime only manages containers labelled for its environment.
 
-Call `prewarmProviders(env, ids)` to start selected servers early, `getMcpHealth(env)` to check image and container state, and `shutdownMcpClients(env)` after outstanding calls finish. The runtime recreates containers when the requested platform changes and removes containers that fail readiness checks. A credential change during startup cancels the pending operation. Shutdown prevents pending tool arguments from being sent and reports removal failures in an `AggregateError`.
+Call `prewarmProviders(env, ids)` to start selected servers early, `getMcpHealth(env)` to check image and container state, and `shutdownMcpClients(env)` after outstanding calls finish. Containers publish one port on `127.0.0.1`, with automatic restarts disabled. The runtime replaces managed containers with outdated port bindings, restart policies, images or platforms, and removes containers that fail readiness checks. A credential change during startup cancels the pending operation. Shutdown prevents pending tool arguments from being sent and reports removal failures in an `AggregateError`.
 
 ### External MCP servers
 

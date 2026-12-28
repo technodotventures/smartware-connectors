@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {
   callMcpTool, getMcpHealth, prewarmProviders, registerMcpProvider, shutdownMcpClients, writeIntegrationConfig,
 } from '../src/index.js';
-import { docker, OWNER_LABEL, scope } from '../src/mcp-clients/docker.js';
+import { containerName, docker, OWNER_LABEL, scope } from '../src/mcp-clients/docker.js';
 import { environment } from './environment.js';
 
 using env = environment();
@@ -19,6 +19,11 @@ try {
   const { errors, warmed } = await prewarmProviders(env, [id]);
   assert.deepEqual(errors, []);
   assert.equal(warmed.length, 1);
+  const name = containerName(env, id);
+  const policy = await docker(env, ['container', 'inspect', '--format', '{{.HostConfig.RestartPolicy.Name}}', name]);
+  assert.equal(policy, 'no');
+  const host = await docker(env, ['container', 'inspect', '--format', '{{(index (index .NetworkSettings.Ports "5000/tcp") 0).HostIp}}', name]);
+  assert.equal(host, '127.0.0.1');
   const health = await getMcpHealth(env);
   const status = health.providers.find(provider => provider.id === id);
   assert.ok(status?.container_running && status.image_present, JSON.stringify(health));

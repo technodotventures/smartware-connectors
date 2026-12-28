@@ -52,6 +52,7 @@ test('prewarm coalesces concurrent starts, matches exact digests and shuts down 
   const log = await Bun.file(`${command}.log`).text();
   expect(log.match(/^create /gm)).toHaveLength(1);
   expect(log).toContain(`-p 127.0.0.1:${mcp.port}:5000`);
+  expect(log).toContain('--restart no');
   expect(log).toContain(imageRef(provider));
   expect(log).toContain('--platform linux/amd64');
   const health = await getMcpHealth(env);
@@ -269,4 +270,29 @@ test('recreate a container on platform change and retire it when readiness fails
   } finally {
     await shutdownMcpClients(env);
   }
+});
+
+test('retire a managed container with an old restart policy or a public interface before reuse', async () => {
+  using env = environment();
+  await using mcp = localMcp();
+  env.mcpPortBase = mcp.port;
+  const command = env.mcpDockerCommand;
+  await installDockerCli(command, images);
+  await ensureContainerRunning(env, provider, 0);
+  const file = Bun.file(`${command}.json`);
+  for (const unsafe of ['unless-stopped', '0.0.0.0', '8000/tcp']) {
+    const previous = JSON.parse(await file.text()) as {
+      HostConfig: { RestartPolicy: { Name: string } };
+      NetworkSettings: { Ports: { '5000/tcp': [{ HostIp: string }] } };
+    };
+    if (unsafe === 'unless-stopped') previous.HostConfig.RestartPolicy.Name = unsafe;
+    else if (unsafe === '0.0.0.0') previous.NetworkSettings.Ports['5000/tcp'][0].HostIp = unsafe;
+    else Object.assign(previous.NetworkSettings.Ports, { [unsafe]: [{ HostIp: '::', HostPort: '8000' }] });
+    await Bun.write(file, JSON.stringify(previous));
+    await ensureContainerRunning(env, provider, 0);
+    expect(await file.text()).not.toContain(unsafe);
+  }
+  expect((await Bun.file(`${command}.log`).text()).match(/^create /gm)).toHaveLength(4);
+  await shutdownMcpClients(env);
+  expect(await file.exists()).toBe(false);
 });
