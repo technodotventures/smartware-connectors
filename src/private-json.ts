@@ -80,8 +80,12 @@ function jsonValue(this: Record<string, unknown>, key: string, value: unknown): 
   return value;
 }
 
+export function serializePrivateJson(data: object): string {
+  return JSON.stringify(data, jsonValue, 2);
+}
+
 export async function writePrivateJson(file: string, data: object, privateDirectory = false): Promise<void> {
-  const json = JSON.stringify(data, jsonValue, 2);
+  const json = serializePrivateJson(data);
   const directory = dirname(file);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await checkDirectory(file);
