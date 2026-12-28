@@ -101,6 +101,8 @@ Call `prewarmProviders(env, ids)` to start selected servers early, `getMcpHealth
 
 ### External MCP servers
 
+A host may provide `env.externalMcpStorage` with asynchronous `seal(json)` and `open(sealed)` methods. Use authenticated encryption and a key held by the operating system's credential store. Both methods must return a string and throw if protection is unavailable. These callbacks apply to the whole MCP server document, including arguments, URLs, headers and environment variables. The first successful read migrates an existing plain document with an atomic write. A protected document cannot be read or replaced without the matching callbacks and key. Keep the key available when restoring backups.
+
 Use the `/mcp` entry point for `upsertExternalMcpServer`, `listExternalMcpTools`, `callExternalMcpReadOnlyTool` and `searchExternalMcpContext`. Configure only trusted URLs and commands. A stdio command runs with the app's operating system permissions.
 
 Servers start disabled. Partial updates ignore `undefined`. Pass an empty object to clear headers or environment variables and an empty array to clear a tool list. Changes to a destination clear inherited credentials and tool permissions and require explicit enablement. Public listings omit header and environment values, URL queries, command arguments and context arguments. Treat `getExternalMcpServer()` as private.

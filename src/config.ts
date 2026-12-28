@@ -10,6 +10,13 @@ export interface ConnectorEnv {
   mcpDockerCommand: string;
   /** Base port number for MCP container host-port bindings. */
   mcpPortBase: number;
+  /** Host-provided protection for the entire external server document.
+   * A valid legacy document is protected on first read. Throw if the host
+   * vault is locked or the document fails authentication. */
+  externalMcpStorage?: {
+    seal(json: string): Promise<string>;
+    open(sealed: string): Promise<string>;
+  };
 }
 
 // Keep the same account and Docker scope across awaits, even if the host changes cwd.

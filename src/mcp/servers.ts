@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { type ConnectorEnv, httpEndpoint } from '../config.js';
-import { isRecord, readPrivateJson, withFileLock, writePrivateJson } from '../private-json.js';
+import { isRecord, readPrivateJson, serializePrivateJson, withFileLock, writePrivateJson } from '../private-json.js';
 
 export const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -77,14 +77,39 @@ function storePath(env: ConnectorEnv): string {
   return resolve(env.dataDir, 'mcp-servers.json');
 }
 
-async function loadServers(file: string): Promise<ExternalMcpServerConfig[]> {
+type Storage = ConnectorEnv['externalMcpStorage'];
+
+async function saveServers(file: string, document: object, storage: Storage): Promise<void> {
+  if (!storage) return writePrivateJson(file, document);
+  const sealed = await storage.seal(serializePrivateJson(document));
+  if (typeof sealed !== 'string' || !sealed) throw new Error('Invalid protected MCP document');
+  await writePrivateJson(file, { sealed_servers: sealed });
+}
+
+async function loadServers(file: string, storage: Storage): Promise<ExternalMcpServerConfig[]> {
   const parsed = await readPrivateJson(file);
-  return parsed ? store.parse(parsed.data).servers : [];
+  if (!parsed) return [];
+  const { data } = parsed;
+  if (Object.hasOwn(data, 'sealed_servers')) {
+    const sealed = data.sealed_servers;
+    if (!storage || typeof sealed !== 'string' || !sealed) throw new Error('Protected MCP store unavailable');
+    const opened = await storage.open(sealed);
+    try {
+      return store.parse(JSON.parse(opened)).servers;
+    } catch {
+      // JSON and schema errors can include credential values.
+      throw new Error('Invalid protected MCP document');
+    }
+  }
+  const { servers } = store.parse(data);
+  if (storage) await saveServers(file, data, storage);
+  return servers;
 }
 
 export function readServers(env: ConnectorEnv): Promise<ExternalMcpServerConfig[]> {
   const file = storePath(env);
-  return withFileLock(file, () => loadServers(file));
+  const storage = env.externalMcpStorage;
+  return withFileLock(file, () => loadServers(file, storage));
 }
 
 export function publicServer(config: ExternalMcpServerConfig): PublicExternalMcpServerConfig {
@@ -111,12 +136,13 @@ export async function upsertExternalMcpServer(
   input: Partial<ExternalMcpServerConfig>,
 ): Promise<PublicExternalMcpServerConfig> {
   const file = storePath(env);
+  const storage = env.externalMcpStorage;
   const patch = structuredClone(input);
   for (const key of Object.keys(patch) as (keyof ExternalMcpServerConfig)[]) {
     if (patch[key] === undefined) delete patch[key];
   }
   return withFileLock(file, async () => {
-    const servers = await loadServers(file);
+    const servers = await loadServers(file, storage);
     const existing = servers.find(s => s.id === patch.id);
     const now = new Date().toISOString();
     const next: ExternalMcpServerConfig = server.parse({
@@ -144,18 +170,19 @@ export async function upsertExternalMcpServer(
       next.enabled = patch.enabled === true;
     }
     const updated = [...servers.filter(s => s.id !== next.id), next].sort((a, b) => a.name.localeCompare(b.name));
-    await writePrivateJson(file, { servers: updated });
+    await saveServers(file, { servers: updated }, storage);
     return publicServer(next);
   });
 }
 
 export async function deleteExternalMcpServer(env: ConnectorEnv, id: string): Promise<boolean> {
   const file = storePath(env);
+  const storage = env.externalMcpStorage;
   return withFileLock(file, async () => {
-    const servers = await loadServers(file);
+    const servers = await loadServers(file, storage);
     const next = servers.filter(s => s.id !== id);
     if (servers.length === next.length) return false;
-    await writePrivateJson(file, { servers: next });
+    await saveServers(file, { servers: next }, storage);
     return true;
   });
 }

@@ -297,3 +297,47 @@ test('automatic context selection skips incompatible inputs without using up the
   expect(context.map(item => item.text)).toEqual(['test']);
   expect(mcp.requests.filter(req => req.headers.get('mcp-method') === 'tools/call')).toHaveLength(1);
 });
+
+test('the host can protect the entire MCP document with safe migration and no plaintext fallback', async () => {
+  using env = environment();
+  await using mcp = localMcp();
+  const store = Bun.file(join(env.dataDir, 'mcp-servers.json'));
+  await upsertExternalMcpServer(env, { ...http, url: mcp.url, headers: { Authorization: 'private' } });
+  expect(await store.text()).toContain('private');
+
+  // A stand-in for a host vault, deliberately outside the connector's data directory.
+  const vault = new Map<string, string>();
+  const protectedEnv = {
+    ...env,
+    externalMcpStorage: {
+      seal: async (json: string) => {
+        const id = crypto.randomUUID();
+        vault.set(id, json);
+        return id;
+      },
+      open: async (id: string) => {
+        const json = vault.get(id);
+        if (!json) throw new Error('Vault unavailable');
+        return json;
+      },
+    },
+  };
+  expect(await listExternalMcpServers(protectedEnv)).toHaveLength(1);
+  expect(await store.text()).not.toContain('private');
+  expect((await getExternalMcpServer(protectedEnv, http.id))?.headers?.Authorization).toBe('private');
+  await upsertExternalMcpServer(protectedEnv, { ...http, id: 'process', transport: 'stdio', command: 'test', env: { KEY: 'private' } });
+  expect(await store.text()).not.toContain('private');
+  expect((await getExternalMcpServer(protectedEnv, 'process'))?.env?.KEY).toBe('private');
+  expect((await listExternalMcpTools(protectedEnv, http.id)).tools.length).toBeGreaterThan(0);
+  await deleteExternalMcpServer(protectedEnv, 'process');
+  expect(await store.text()).not.toContain('private');
+
+  const saved = await store.text();
+  await expect(upsertExternalMcpServer(env, { ...http, url: mcp.url })).rejects.toThrow();
+  await expect(deleteExternalMcpServer({
+    ...protectedEnv, externalMcpStorage: { ...protectedEnv.externalMcpStorage, seal: async () => { throw new Error('Locked'); } },
+  }, http.id)).rejects.toThrow();
+  vault.clear();
+  await expect(upsertExternalMcpServer(protectedEnv, { ...http, url: mcp.url })).rejects.toThrow();
+  expect(await store.text()).toBe(saved);
+});

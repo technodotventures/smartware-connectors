@@ -1,6 +1,6 @@
 {
   "name": "@technodotventures/smartware-connectors",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Connector infrastructure for Smartware-powered apps: MCP clients, Docker runtime, OAuth token management, connection grants, and audit logging.",
   "type": "module",
   "main": "dist/index.js",
