@@ -1,11 +1,8 @@
 name: Connectors gate
 
 on:
+  # Only the registry release needs the package artifact. Dev checks pushes on demand.
   workflow_call:
-  pull_request:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
